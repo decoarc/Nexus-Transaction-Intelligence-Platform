@@ -1,0 +1,39 @@
+# --- Ferramentas de agentes (não fazem parte da implementação) ---
+.claude/
+.agents/
+skills-lock.json
+CLAUDE.md
+AGENTS.md
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- Ambiente e segredos ---
+.env
+.env.*
+!.env.example
+*.json.key
+gcp-credentials*.json
+
+# --- Dados gerados ---
+data/generated/
+*.parquet
+*.csv.gz
+
+# --- IDE / SO ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
