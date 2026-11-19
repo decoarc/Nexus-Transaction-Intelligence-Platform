@@ -1,0 +1,116 @@
+"""Dados construídos à mão para testar as regras de risco, coerentes com o ledger."""
+
+from datetime import datetime
+from uuid import uuid4
+
+from sqlalchemy import Connection, insert, update
+
+from nexus.db import schema
+from tests.integration.factories import SYSTEM_ACCOUNT_ID, system_account_public_id
+
+
+def customer(conn: Connection) -> int:
+    return int(
+        conn.execute(
+            insert(schema.customers).values(public_id=uuid4().bytes, full_name="Cliente")
+        ).lastrowid
+    )
+
+
+FUNDED_AT = datetime(2025, 1, 1)
+
+
+def account(
+    conn: Connection, customer_id: int | None = None, *, balance: int = 1_000_000_00
+) -> int:
+    """Conta de cliente já financiada pela conta system (que as regras ignoram)."""
+    system_account_public_id(conn)
+    owner = customer(conn) if customer_id is None else customer_id
+    account_id = int(
+        conn.execute(
+            insert(schema.accounts).values(
+                public_id=uuid4().bytes, customer_id=owner, kind="customer"
+            )
+        ).lastrowid
+    )
+    if balance > 0:
+        fund(conn, account_id, balance, FUNDED_AT)
+    return account_id
+
+
+def transfer(
+    conn: Connection,
+    src: int,
+    dst: int,
+    at: datetime,
+    amount: int = 10_00,
+    status: str = "posted",
+) -> int:
+    """Grava a transferência; se `posted`, também as partidas e os saldos (a origem pode ficar
+    negativa só se for a conta system — os testes financiam a origem antes quando precisam)."""
+    system_account_public_id(conn)
+    transfer_id = int(
+        conn.execute(
+            insert(schema.transfers).values(
+                public_id=uuid4().bytes,
+                source_account_id=src,
+                destination_account_id=dst,
+                amount_cents=amount,
+                status=status,
+                rejection_reason=None if status == "posted" else "insufficient_funds",
+                created_at=at,
+            )
+        ).lastrowid
+    )
+    if status == "posted":
+        conn.execute(
+            insert(schema.ledger_entries),
+            [
+                {"transfer_id": transfer_id, "account_id": src, "amount_cents": -amount},
+                {"transfer_id": transfer_id, "account_id": dst, "amount_cents": amount},
+            ],
+        )
+        a = schema.accounts
+        for account_id, delta in ((src, -amount), (dst, amount)):
+            conn.execute(
+                update(a)
+                .where(a.c.id == account_id)
+                .values(balance_cents=a.c.balance_cents + delta)
+            )
+    return transfer_id
+
+
+def fund(conn: Connection, account_id: int, amount: int, at: datetime) -> int:
+    """Depósito vindo da conta system (as regras ignoram essas transferências)."""
+    return transfer(conn, SYSTEM_ACCOUNT_ID, account_id, at, amount)
+
+
+def device(conn: Connection) -> int:
+    return int(
+        conn.execute(
+            insert(schema.devices).values(fingerprint_hash=uuid4().bytes * 2, platform="android")
+        ).lastrowid
+    )
+
+
+def link_device(conn: Connection, account_id: int, device_id: int, first_seen: datetime) -> None:
+    conn.execute(
+        insert(schema.account_devices).values(
+            account_id=account_id,
+            device_id=device_id,
+            first_seen_at=first_seen,
+            last_seen_at=first_seen,
+        )
+    )
+
+
+def identifier(
+    conn: Connection, customer_id: int, type: str, value_hash: bytes, created_at: datetime
+) -> int:
+    return int(
+        conn.execute(
+            insert(schema.customer_identifiers).values(
+                customer_id=customer_id, type=type, value_hash=value_hash, created_at=created_at
+            )
+        ).lastrowid
+    )
