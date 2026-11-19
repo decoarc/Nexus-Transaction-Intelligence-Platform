@@ -87,3 +87,24 @@ Como a consistência é garantida:
 - Os testes provam isso contra MySQL real: 50 transferências simultâneas da mesma conta efetivam exatamente as que cabem no saldo, sequências aleatórias (Hypothesis) preservam os invariantes do ledger, e um deadlock real é absorvido pelo retry.
 
 Os logs saem em JSON, um por requisição, com `request_id` (o header `X-Request-ID` do cliente é aproveitado ou gerado).
+
+## Detecção de risco
+
+Cinco regras em SQL, orquestradas em Python, gravam alertas com evidências em `risk_alerts` e `alert_evidence`:
+
+| Regra | Técnica no MySQL | Persegue |
+| --- | --- | --- |
+| `high_frequency` | window function `COUNT(*) OVER (... RANGE INTERVAL 60 MINUTE PRECEDING)` | rajadas de envios |
+| `destination_concentration` | origens distintas por janela de 24 h (subconsulta correlacionada; o MySQL não tem `COUNT(DISTINCT) OVER`) | smurfing |
+| `circular_transfer` | CTE recursiva com caminho acumulado, ordem temporal e limite de profundidade | anéis de 3 a 6 contas em 72 h |
+| `shared_device` | self-join em `account_devices` + `ROW_NUMBER()` | dispositivo de 3+ clientes |
+| `shared_identifier` | self-join em `customer_identifiers` (hashes) + `ROW_NUMBER()` | telefone/e-mail/endereço de 3+ clientes |
+
+```bash
+uv run nexus detect                      # período inteiro dos dados; --from/--to/--rule para recortar
+uv run poe report                        # seed small → detect → docs/results/precision-recall.md
+```
+
+Reexecutar não duplica alertas (chave única por regra, versão, conta e dia), e rodar o período em fatias dá o mesmo resultado que rodá-lo inteiro. Os parâmetros de cada regra ficam versionados em `risk_rules`.
+
+O [relatório de precisão e recall](docs/results/precision-recall.md) compara cada regra com os cenários plantados pelo gerador. As regras de compartilhamento ficam em torno de 32–38% de precisão com 100% de recall, porque famílias legítimas também dividem endereço e dispositivo. As regras de transferência chegam a 100%, mas o próprio relatório explica por que esse número diz mais sobre o ruído sintético (no máximo 2 envios por hora fora dos cenários) do que sobre o desempenho em produção.

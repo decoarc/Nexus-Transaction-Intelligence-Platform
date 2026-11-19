@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -11,6 +12,7 @@ from nexus.generator.config import config_for
 from nexus.generator.loader import DatabaseNotEmptyError, load_dataset
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Period
+from nexus.risk.report import build_report
 
 app = typer.Typer(help="Nexus — Transaction Intelligence Platform", no_args_is_help=True)
 
@@ -93,3 +95,20 @@ def detect(
     for code, n in report.new_alerts.items():
         typer.echo(f"{code:<28}{n:>8,} alertas novos")
     typer.echo(f"{'tempo':<28}{report.seconds:>9.1f}s")
+
+
+@app.command()
+def report(
+    output: Annotated[Path, typer.Option(help="Arquivo markdown de saída")] = Path(
+        "docs/results/precision-recall.md"
+    ),
+) -> None:
+    """Gera o relatório de precisão e recall a partir do banco carregado (não apaga nada)."""
+    engine = make_engine(get_settings().database_url)
+    try:
+        text = build_report(engine)
+    finally:
+        engine.dispose()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(text, encoding="utf-8", newline="\n")
+    typer.echo(f"relatório escrito em {output}")

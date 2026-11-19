@@ -69,4 +69,9 @@ test-unit = "pytest -m 'not integration'"
 migrate = "alembic upgrade head"
 seed = "nexus seed --profile small --reset"
 api = "uvicorn nexus.api.main:app --reload --no-access-log"
+report = [
+    { cmd = "nexus seed --profile small --seed 42 --reset" },
+    { cmd = "nexus detect" },
+    { cmd = "nexus report" },
+]
 check = ["lint", "fmt-check", "types", "test"]
