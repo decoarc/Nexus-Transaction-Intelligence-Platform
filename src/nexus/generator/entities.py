@@ -1,7 +1,8 @@
-"""Entidades base: clientes, identificadores, contas e dispositivos, sem nenhum vínculo suspeito.
+"""Entidades base: clientes, identificadores, contas e dispositivos.
 
-Identificadores e dispositivos são únicos por cliente, de modo que todo compartilhamento
-no dataset vem de um cenário plantado (e está no ground truth).
+Fora dos cenários plantados, o único compartilhamento é o de famílias legítimas (2 a 3
+clientes com o mesmo endereço e um dispositivo em comum). Elas não entram no ground truth:
+são os falsos positivos que uma regra de vínculo ingênua vai acusar (spec §6, Módulo A).
 """
 
 import uuid
@@ -30,6 +31,8 @@ LAST_NAMES = (
 )  # fmt: skip
 PLATFORMS = ("android", "ios", "web")
 SYSTEM_ACCOUNT_ID = 1
+HOUSEHOLD_SHARE = 0.03
+HOUSEHOLD_SIZE = (2, 3)
 
 
 def new_public_id(rng: Random) -> bytes:
@@ -44,15 +47,29 @@ class Entities:
     devices: list[DeviceRow] = field(default_factory=list)
     account_devices: list[AccountDeviceRow] = field(default_factory=list)
     system_account_id: int = SYSTEM_ACCOUNT_ID
+    households: list[list[int]] = field(default_factory=list)
 
     @property
     def customer_accounts(self) -> list[AccountRow]:
         return [a for a in self.accounts if a.kind == "customer"]
 
 
+def _plan_households(customers: int, rng: Random) -> list[list[int]]:
+    ids = list(range(1, customers + 1))
+    rng.shuffle(ids)
+    budget = max(HOUSEHOLD_SIZE[0], round(customers * HOUSEHOLD_SHARE))
+    households: list[list[int]] = []
+    while budget >= HOUSEHOLD_SIZE[0] and len(ids) >= HOUSEHOLD_SIZE[1]:
+        size = rng.randint(*HOUSEHOLD_SIZE)
+        households.append(sorted(ids[:size]))
+        ids, budget = ids[size:], budget - size
+    return households
+
+
 def generate_entities(cfg: GeneratorConfig, rng: Random) -> Entities:
     start = cfg.start_naive
-    e = Entities()
+    e = Entities(households=_plan_households(cfg.customers, rng))
+    household_of = {c: n for n, h in enumerate(e.households, start=1) for c in h}
     e.accounts.append(
         AccountRow(SYSTEM_ACCOUNT_ID, new_public_id(rng), None, "system", "active", start)
     )
@@ -65,6 +82,7 @@ def generate_entities(cfg: GeneratorConfig, rng: Random) -> Entities:
         own_identifiers: tuple[tuple[IdentifierType, str], ...] = (
             ("phone", f"+55 11 9{customer_id:08d}"),
             ("email", f"cliente{customer_id}@exemplo.com.br"),
+            ("address", _address(customer_id, household_of.get(customer_id))),
         )
         for kind, value in own_identifiers:
             e.identifiers.append(
@@ -97,4 +115,29 @@ def generate_entities(cfg: GeneratorConfig, rng: Random) -> Entities:
                 e.account_devices.append(
                     AccountDeviceRow(account_id, device_id, created, start, created)
                 )
+    _share_household_devices(e)
     return e
+
+
+def _address(customer_id: int, household: int | None) -> str:
+    if household is not None:
+        return f"Rua das Famílias, {household}, casa"
+    return f"Rua dos Clientes, {customer_id}"
+
+
+def _share_household_devices(e: Entities) -> None:
+    """Os demais membros da família passam a usar o primeiro dispositivo do primeiro membro."""
+    first_account: dict[int, AccountRow] = {}
+    for a in e.customer_accounts:
+        first_account.setdefault(a.customer_id or 0, a)
+    device_of = {ad.account_id: ad for ad in e.account_devices}
+    for household in e.households:
+        owner = device_of[first_account[household[0]].id]
+        for customer_id in household[1:]:
+            account = first_account[customer_id]
+            e.account_devices.append(
+                AccountDeviceRow(
+                    account.id, owner.device_id, account.created_at, owner.last_seen_at,
+                    account.created_at,
+                )
+            )  # fmt: skip

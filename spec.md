@@ -130,6 +130,8 @@ Tabelas InnoDB particionadas não aceitam foreign keys. A decisão (particionar 
   - rajada de alta frequência em uma conta;
   - contas de clientes diferentes compartilhando dispositivo ou identificador.
 - Ruído legítimo realista, para que as regras tenham falsos positivos medíveis.
+  - Famílias legítimas (2–3 clientes, ~3% da base) compartilham endereço e um dispositivo, fora do ground truth.
+  - Contas dos cenários também geram ruído, exceto entre o aporte que financia o cenário (1–6 h antes do primeiro envio) e o último envio; o depósito inicial delas segue a mesma distribuição das demais.
 
 ### Módulo B — Processamento de transferências
 

@@ -8,7 +8,7 @@ import itertools
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from random import Random
 from typing import Any
 
@@ -62,6 +62,9 @@ class Dataset:
         }
 
 
+TOPUP_LEAD_MICROSECONDS = (3_600 * 1_000_000, 6 * 3_600 * 1_000_000)
+
+
 def _rng(cfg: GeneratorConfig, stage: str) -> Random:
     return Random(f"{cfg.seed}:{stage}")
 
@@ -91,20 +94,36 @@ def iter_transfer_batches(
     cfg = ds.cfg
     rng = _rng(cfg, "transfers")
     entities = ds.entities
-    case_members = [m.account_id for m in ds.ground_truth_case_accounts]
-
-    extra: dict[int, int] = defaultdict(int)
+    # Depósito inicial primeiro: mesma distribuição para todas as contas, sem inflar as do cenário.
+    funding = funding_transfers(entities, cfg, {}, rng)
     by_day: dict[int, list[PlannedTransfer]] = defaultdict(list)
+
+    def schedule(t: PlannedTransfer) -> None:
+        by_day[(t.at - cfg.start_naive) // timedelta(days=1)].append(t)
+
+    # O dinheiro de cada conta remetente chega num aporte de 1 a 6 h antes do primeiro envio
+    # (nunca antes do início), e a conta não origina ruído do aporte até o último envio.
+    sends: dict[int, list[PlannedTransfer]] = defaultdict(list)
     for case in ds.planted:
-        for account, amount in case.extra_funding.items():
-            extra[account] += amount
         for t in case.transfers:
-            by_day[(t.at - cfg.start_naive) // timedelta(days=1)].append(t)
+            sends[t.source].append(t)
+    blocked: dict[int, tuple[datetime, datetime]] = {}
+    for account in sorted(sends):
+        first = min(t.at for t in sends[account])
+        last = max(t.at for t in sends[account])
+        lead = timedelta(microseconds=rng.randrange(*TOPUP_LEAD_MICROSECONDS))
+        topup_at = max(cfg.start_naive, first - lead)
+        total = sum(t.amount_cents for t in sends[account])
+        schedule(PlannedTransfer(topup_at, ds.system_account_id, account, total, "topup"))
+        blocked[account] = (topup_at, last)
+    for case in ds.planted:
+        for t in case.transfers:
+            schedule(t)
 
     ledger = Ledger(ds.system_account_id)
     next_id = itertools.count(1)
     for day in range(cfg.days):
-        planned = funding_transfers(entities, cfg, extra, rng) if day == 0 else []
-        planned += legit_transfers_for_day(day, entities, cfg, rng, excluded_sources=case_members)
+        planned = list(funding) if day == 0 else []
+        planned += legit_transfers_for_day(day, entities, cfg, rng, blocked=blocked)
         planned += by_day[day]
         yield materialize(planned, ledger, next_id, rng)

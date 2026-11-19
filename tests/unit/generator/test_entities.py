@@ -41,18 +41,35 @@ def test_every_customer_has_an_account() -> None:
     assert owners == {c.id for c in e.customers}
 
 
-def test_identifiers_and_devices_are_not_shared_in_baseline() -> None:
+def test_baseline_sharing_happens_only_within_households() -> None:
     e = _gen()
+    assert e.households, "o perfil tiny deve ter ao menos uma família"
+    assert all(2 <= len(h) <= 3 for h in e.households)
+    household_sets = [set(h) for h in e.households]
+
     owners_by_identifier: dict[tuple[str, bytes], set[int]] = defaultdict(set)
     for i in e.identifiers:
         owners_by_identifier[(i.type, i.value_hash)].add(i.customer_id)
-    assert all(len(o) == 1 for o in owners_by_identifier.values())
+    shared_identifiers = [o for o in owners_by_identifier.values() if len(o) > 1]
+    assert shared_identifiers
+    assert all(o in household_sets for o in shared_identifiers)
 
     customer_of = {a.id: a.customer_id for a in e.accounts}
     customers_by_device: dict[int, set[int | None]] = defaultdict(set)
     for ad in e.account_devices:
         customers_by_device[ad.device_id].add(customer_of[ad.account_id])
-    assert all(len(c) == 1 for c in customers_by_device.values())
+    shared_devices = [c for c in customers_by_device.values() if len(c) > 1]
+    assert shared_devices
+    assert all(c in household_sets for c in shared_devices)
+
+
+def test_every_customer_has_phone_email_and_address() -> None:
+    e = _gen()
+    kinds: dict[int, set[str]] = defaultdict(set)
+    for i in e.identifiers:
+        kinds[i.customer_id].add(i.type)
+    assert all(k == {"phone", "email", "address"} for k in kinds.values())
+    assert len(kinds) == len(e.customers)
 
 
 def test_rows_use_naive_utc_datetimes() -> None:

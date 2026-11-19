@@ -2,12 +2,14 @@ import hashlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from random import Random
 
 import pytest
 
 from nexus.generator.config import config_for
 from nexus.generator.dataset import Dataset, build_dataset, iter_transfer_batches
 from nexus.generator.rows import LedgerEntryRow, TransferRow
+from nexus.generator.transfers import funding_transfers
 
 P = "pepper-de-teste-0123456789"
 
@@ -27,7 +29,20 @@ class Built:
         return out
 
     def sent_by(self, account_id: int) -> list[TransferRow]:
-        return [t for t in self.transfers if t.source_account_id == account_id]
+        """Só as transferências de cenário (as contas também geram ruído legítimo)."""
+        planned = {
+            (t.at, t.source, t.dest, t.amount_cents) for p in self.ds.planted for t in p.transfers
+        }
+        return [
+            t
+            for t in self.transfers
+            if t.source_account_id == account_id
+            and (t.created_at, t.source_account_id, t.destination_account_id, t.amount_cents)
+            in planned
+        ]
+
+    def senders(self) -> set[int]:
+        return {t.source for p in self.ds.planted for t in p.transfers}
 
 
 def _build(seed: int = 7) -> Built:
@@ -100,11 +115,13 @@ def test_shared_device_links_distinct_customers(built: Built) -> None:
     by_device: dict[int, set[int | None]] = defaultdict(set)
     for ad in built.ds.account_devices:
         by_device[ad.device_id].add(customer_of[ad.account_id])
-    shared = {d: c for d, c in by_device.items() if len(c) > 1}
+    shared = [c for c in by_device.values() if len(c) > 1]
     (members,) = built.members("shared_device").values()
-    assert len(shared) == 1
-    assert next(iter(shared.values())) == {customer_of[m] for m in members}
+    planted = {customer_of[m] for m in members}
     assert 3 <= len(members) <= 5
+    assert planted in shared
+    households = [set(h) for h in built.ds.entities.households]
+    assert all(c == planted or c in households for c in shared)
 
 
 def test_shared_identifier_links_distinct_customers(built: Built) -> None:
@@ -114,9 +131,18 @@ def test_shared_identifier_links_distinct_customers(built: Built) -> None:
         by_value[(i.type, i.value_hash)].add(i.customer_id)
     shared = [c for c in by_value.values() if len(c) > 1]
     (members,) = built.members("shared_identifier").values()
-    assert len(shared) == 1
-    assert shared[0] == {customer_of[m] for m in members}
+    planted = {customer_of[m] for m in members}
     assert 3 <= len(members) <= 5
+    assert planted in shared
+    households = [set(h) for h in built.ds.entities.households]
+    assert all(c == planted or c in households for c in shared)
+
+
+def test_household_sharing_creates_measurable_false_positives(built: Built) -> None:
+    """Spec §6 A: o ruído precisa gerar vínculos legítimos que uma regra ingênua acusaria."""
+    assert any(
+        len(h) == 3 for h in _build(11).ds.entities.households + built.ds.entities.households
+    )
 
 
 def test_account_belongs_to_at_most_one_case(built: Built) -> None:
@@ -125,8 +151,46 @@ def test_account_belongs_to_at_most_one_case(built: Built) -> None:
 
 
 def test_scenario_transfers_are_never_rejected(built: Built) -> None:
-    members = {m.account_id for m in built.ds.ground_truth_case_accounts}
-    assert all(t.status == "posted" for t in built.transfers if t.source_account_id in members)
+    for account in built.senders():
+        assert all(t.status == "posted" for t in built.sent_by(account))
+
+
+def test_planted_accounts_also_send_legit_noise(built: Built) -> None:
+    senders = built.senders()
+    scenario_ids = {t.id for a in senders for t in built.sent_by(a)}
+    noise = [t for t in built.transfers if t.source_account_id in senders]
+    assert any(t.id not in scenario_ids for t in noise)
+
+
+def test_scenario_money_arrives_by_topup_shortly_before_first_send(built: Built) -> None:
+    system = built.ds.system_account_id
+    start = built.ds.cfg.start_naive
+    for account in built.senders():
+        sent = built.sent_by(account)
+        first = min(t.created_at for t in sent)
+        total = sum(t.amount_cents for t in sent)
+        topups = [
+            t
+            for t in built.transfers
+            if t.source_account_id == system
+            and t.destination_account_id == account
+            and t.amount_cents == total
+            and max(start, first - timedelta(hours=6)) <= t.created_at <= first
+        ]
+        assert len(topups) == 1, account
+
+
+def test_initial_funding_of_planted_accounts_is_not_inflated(built: Built) -> None:
+    ds = built.ds
+    expected = funding_transfers(ds.entities, ds.cfg, {}, Random(f"{ds.cfg.seed}:transfers"))
+    initial = {
+        t.destination_account_id: t.amount_cents
+        for t in built.transfers
+        if t.source_account_id == ds.system_account_id
+        and t.created_at == ds.cfg.start_naive
+        and t.id <= len(expected)
+    }
+    assert initial == {p.dest: p.amount_cents for p in expected}
 
 
 def test_case_window_covers_its_transfers(built: Built) -> None:

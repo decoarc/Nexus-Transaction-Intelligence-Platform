@@ -6,7 +6,7 @@ saldo nunca negativo, exceto na conta system. Uma tentativa sem saldo vira `reje
 
 import math
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from random import Random
@@ -82,23 +82,25 @@ def legit_transfers_for_day(
     cfg: GeneratorConfig,
     rng: Random,
     *,
-    excluded_sources: Collection[int] = (),
+    blocked: Mapping[int, tuple[datetime, datetime]] | None = None,
 ) -> list[PlannedTransfer]:
     """Ruído legítimo; uma fração `rejected_ratio` tenta de propósito um valor sem saldo.
 
-    `excluded_sources` (contas de cenários) não originam ruído, mas podem recebê-lo.
+    `blocked` mapeia conta -> intervalo em que ela não origina ruído (a janela do cenário,
+    do aporte ao último envio), para que o ruído não consuma o dinheiro do cenário.
     """
+    blocked = blocked or {}
     ids = [a.id for a in entities.customer_accounts]
-    excluded = set(excluded_sources)
-    sources = [i for i in ids if i not in excluded]
     day_start = cfg.start_naive + timedelta(days=day)
     planned = []
     for _ in range(cfg.transfers_per_day):
-        source = rng.choice(sources)
+        at = day_start + timedelta(microseconds=rng.randrange(DAY_MICROSECONDS))
+        source = rng.choice(ids)
+        while source in blocked and blocked[source][0] <= at <= blocked[source][1]:
+            source = rng.choice(ids)
         dest = rng.choice(ids)
         while dest == source:
             dest = rng.choice(ids)
-        at = day_start + timedelta(microseconds=rng.randrange(DAY_MICROSECONDS))
         if rng.random() < cfg.rejected_ratio:
             amount = rng.randrange(*OVERDRAW_RANGE_CENTS)
         else:
