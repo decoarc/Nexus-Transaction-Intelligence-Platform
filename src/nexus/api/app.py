@@ -1,0 +1,130 @@
+"""API HTTP síncrona (ADR-008): rotas `def` rodam no threadpool do FastAPI."""
+
+import logging
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import DBAPIError
+
+from nexus.api.logging import request_id_var
+from nexus.config import get_settings
+from nexus.db.engine import make_engine
+from nexus.db.retry import is_retryable
+from nexus.transfers.errors import (
+    AccountNotFoundError,
+    IdempotencyConflictError,
+    InvalidTransferError,
+)
+from nexus.transfers.models import TransferRequest
+from nexus.transfers.service import post_transfer
+
+log = logging.getLogger("nexus.api")
+
+# ASCII imprimível sem espaço, 1 a 128 caracteres (tamanho da coluna idem_key).
+IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
+REQUEST_ID = re.compile(r"[\x21-\x7e]{1,128}")
+
+
+def get_engine(request: Request) -> Engine:
+    engine: Engine = request.app.state.engine
+    return engine
+
+
+EngineDep = Annotated[Engine, Depends(get_engine)]
+
+
+def _error(status: int, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
+
+
+def create_app(engine: Engine | None = None) -> FastAPI:
+    """Sem `engine`, cria um a partir das settings no startup e o descarta no shutdown."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if engine is not None:
+            yield
+            return
+        own = make_engine(get_settings().database_url)
+        app.state.engine = own
+        try:
+            yield
+        finally:
+            own.dispose()
+
+    app = FastAPI(title="Nexus — Transaction Intelligence Platform", lifespan=lifespan)
+    if engine is not None:
+        app.state.engine = engine
+
+    @app.middleware("http")
+    async def request_context(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        incoming = request.headers.get("x-request-id", "")
+        request_id = incoming if REQUEST_ID.fullmatch(incoming) else uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            log.info(
+                "request",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            )
+            return response
+        finally:
+            request_id_var.reset(token)
+
+    @app.exception_handler(AccountNotFoundError)
+    def _not_found(request: Request, exc: AccountNotFoundError) -> JSONResponse:
+        return _error(404, str(exc))
+
+    @app.exception_handler(InvalidTransferError)
+    def _invalid(request: Request, exc: InvalidTransferError) -> JSONResponse:
+        return _error(422, exc.reason)
+
+    @app.exception_handler(IdempotencyConflictError)
+    def _conflict(request: Request, exc: IdempotencyConflictError) -> JSONResponse:
+        return _error(409, str(exc))
+
+    @app.exception_handler(DBAPIError)
+    def _database(request: Request, exc: DBAPIError) -> JSONResponse:
+        if is_retryable(exc):
+            log.warning("banco ocupado; tentativas esgotadas")
+            return _error(503, "banco ocupado, tente novamente", {"Retry-After": "1"})
+        log.error("erro de banco", exc_info=exc)
+        return _error(500, "erro interno")
+
+    @app.get("/health")
+    def health(engine: EngineDep) -> dict[str, str]:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {"status": "ok"}
+
+    @app.post("/transfers", status_code=201)
+    def create_transfer(
+        body: TransferRequest,
+        engine: EngineDep,
+        idempotency_key: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        if idempotency_key is None or not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
+            return _error(
+                400, "header Idempotency-Key obrigatório: 1 a 128 caracteres ASCII sem espaço"
+            )
+        outcome = post_transfer(engine, idempotency_key, body)
+        headers = {"Idempotent-Replayed": "true"} if outcome.replayed else None
+        return JSONResponse(outcome.body, status_code=outcome.status_code, headers=headers)
+
+    return app
