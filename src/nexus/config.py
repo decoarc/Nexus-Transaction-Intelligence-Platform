@@ -16,7 +16,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-
-def _erro_proposital() -> int:
-    return "não é int"
