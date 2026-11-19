@@ -7,18 +7,9 @@ from sqlalchemy.exc import IntegrityError
 
 from nexus.db.retry import mysql_error_code
 from nexus.db.schema import alert_evidence, risk_alerts
-from nexus.risk.model import Hit, day_window
+from nexus.risk.model import Hit, day_window, first_per_account_day
 
 DUPLICATE_KEY = 1062
-
-
-def _first_per_day(hits: Iterable[Hit]) -> list[Hit]:
-    chosen: dict[tuple[int, object], Hit] = {}
-    for hit in hits:
-        key = (hit.account_id, day_window(hit.trigger_at)[0])
-        if key not in chosen or hit.trigger_at < chosen[key].trigger_at:
-            chosen[key] = hit
-    return sorted(chosen.values(), key=lambda h: (h.trigger_at, h.account_id))
 
 
 def persist_hits(conn: Connection, rule_id: int, hits: Iterable[Hit]) -> int:
@@ -29,7 +20,7 @@ def persist_hits(conn: Connection, rule_id: int, hits: Iterable[Hit]) -> int:
     evidências novas. O resumo do hit (`details`) vira uma evidência `account`.
     """
     new = 0
-    for hit in _first_per_day(hits):
+    for hit in first_per_account_day(hits):
         window_start, window_end = day_window(hit.trigger_at)
         try:
             with conn.begin_nested():

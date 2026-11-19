@@ -1,6 +1,6 @@
 """Tipos comuns às regras de risco (spec §6 Módulo C)."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -71,3 +71,13 @@ def severity_by_ratio(value: float, threshold: float) -> Severity:
     if value >= 1.5 * threshold:
         return "medium"
     return "low"
+
+
+def first_per_account_day(hits: Iterable[Hit]) -> list[Hit]:
+    """Um hit por (conta, dia): o de gatilho mais cedo. Ordenado por gatilho e conta."""
+    chosen: dict[tuple[int, datetime], Hit] = {}
+    for hit in hits:
+        key = (hit.account_id, day_window(hit.trigger_at)[0])
+        if key not in chosen or hit.trigger_at < chosen[key].trigger_at:
+            chosen[key] = hit
+    return sorted(chosen.values(), key=lambda h: (h.trigger_at, h.account_id))
