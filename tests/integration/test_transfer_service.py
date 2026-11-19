@@ -214,3 +214,13 @@ def test_concurrent_same_key_different_requests(clean_db: Engine) -> None:
     assert _count(clean_db, "transfers") == transfers + 1
     assert _accounts(clean_db, a)[a.id][0] == 100_00 - winners[0].body["amount_cents"]
     _ledger_ok(clean_db)
+
+
+def test_idempotency_keys_are_case_sensitive(clean_db: Engine) -> None:
+    a, b = _pair(clean_db, 100_00)
+    req = _req(a.public_id, b.public_id, 10_00)
+    first = post_transfer(clean_db, "abc-key", req, clock=clock)
+    second = post_transfer(clean_db, "ABC-KEY", req, clock=clock)
+    assert not second.replayed
+    assert second.body["id"] != first.body["id"]
+    assert _accounts(clean_db, a)[a.id][0] == 80_00

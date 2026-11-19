@@ -11,6 +11,7 @@ Um cliente que não recebe a resposta de um `POST /transfers` (timeout, queda de
 - Mesma chave e mesmo pedido: devolve a resposta original (status e corpo), com o header `Idempotent-Replayed: true`, sem gravar nada. Mesma chave e pedido diferente: `409`.
 - Requisições simultâneas com a mesma chave: a segunda bloqueia no índice único até a primeira terminar. Se a primeira confirmou, a segunda recebe o erro de chave duplicada (1062), lê a linha e devolve a resposta gravada (ou `409`). Se a primeira desfez, a segunda segue normalmente.
 - Só são armazenadas respostas que gravaram uma transferência (`201` efetivada e `422` rejeitada por regra de negócio). Erros que não gravam nada (`404`, validação, `409`) desfazem a transação, inclusive a chave.
+- A coluna `idem_key` usa `CHARACTER SET ascii COLLATE ascii_bin`: a comparação é exata. Com a collation padrão do banco (`utf8mb4_0900_ai_ci`), `abc` e `ABC` seriam a mesma chave, e o cliente de uma receberia a resposta da outra.
 - Validade de 24 h. Uma chave expirada pode ser reutilizada: a linha expirada é apagada dentro da transação, logo antes do `INSERT`. A limpeza periódica das chaves expiradas fica para a fila de jobs (Fase 5).
 
 ## Alternativas consideradas

@@ -47,7 +47,8 @@ def test_migration_matches_metadata(alembic_config: Config, engine: Engine) -> N
     command.check(alembic_config)
 
 
-def test_downgrade_drops_everything(alembic_config: Config, engine: Engine) -> None:
+def test_downgrade_drops_everything(alembic_config: Config, clean_db: Engine) -> None:
+    engine = clean_db
     command.downgrade(alembic_config, "base")
     try:
         assert inspect(engine).get_table_names() == ["alembic_version"]

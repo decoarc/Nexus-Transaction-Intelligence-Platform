@@ -155,3 +155,25 @@ def test_limit_bounds(client: TestClient, clean_db: Engine) -> None:
         assert r.status_code == 422
     assert client.get("/transfers", params={"limit": 200}).status_code == 200
     assert client.get("/transfers", params={"status": "pending"}).status_code == 422
+
+
+def test_deeply_nested_or_huge_cursor_returns_400(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        a = funded_account(c, 1_00)
+    nested = base64.urlsafe_b64encode(b"[" * 1500).decode()
+    for cursor in (nested, _b64({"k": "t", "pad": "x" * 5000})):
+        assert client.get("/transfers", params={"cursor": cursor}).status_code == 400
+        r = client.get(f"/accounts/{a.public_id}/entries", params={"cursor": cursor})
+        assert r.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"created_from": "9999-12-31T23:00:00-05:00"},
+        {"created_to": "0001-01-01T00:30:00+01:00"},
+    ],
+)
+def test_out_of_range_dates_return_422(client: TestClient, params: dict[str, str]) -> None:
+    r = client.get("/transfers", params=params)
+    assert r.status_code == 422, r.text

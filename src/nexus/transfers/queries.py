@@ -23,7 +23,14 @@ from nexus.transfers.models import AccountOut, EntryOut, Page, TransferOut
 TransferStatus = Literal["posted", "rejected"]
 
 
+MAX_CURSOR_LENGTH = 256  # os cursores gerados têm menos de 100 caracteres
+
+
 class InvalidCursorError(ValueError):
+    pass
+
+
+class InvalidFilterError(ValueError):
     pass
 
 
@@ -32,9 +39,11 @@ def _encode(payload: dict[str, Any]) -> str:
 
 
 def _decode(cursor: str, kind: str) -> dict[str, Any]:
+    if len(cursor) > MAX_CURSOR_LENGTH:
+        raise InvalidCursorError("cursor inválido")
     try:
         payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-    except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
+    except (binascii.Error, UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise InvalidCursorError("cursor inválido") from exc
     if not isinstance(payload, dict) or payload.get("k") != kind:
         raise InvalidCursorError("cursor inválido")
@@ -60,7 +69,13 @@ def _transfer_cursor(cursor: str) -> tuple[datetime, int]:
 
 
 def _naive_utc(dt: datetime) -> datetime:
-    return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
+    """UTC sem fuso (como no banco); datas que saem do intervalo de `datetime` são recusadas."""
+    if dt.tzinfo is None:
+        return dt
+    try:
+        return dt.astimezone(UTC).replace(tzinfo=None)
+    except OverflowError as exc:
+        raise InvalidFilterError("data fora do intervalo suportado") from exc
 
 
 def _aware(dt: datetime) -> datetime:

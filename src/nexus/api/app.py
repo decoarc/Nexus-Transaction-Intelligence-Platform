@@ -27,6 +27,7 @@ from nexus.transfers.errors import (
 from nexus.transfers.models import AccountOut, EntryOut, Page, TransferOut, TransferRequest
 from nexus.transfers.queries import (
     InvalidCursorError,
+    InvalidFilterError,
     TransferStatus,
     get_account,
     list_entries,
@@ -112,6 +113,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     @app.exception_handler(InvalidCursorError)
     def _bad_cursor(request: Request, exc: InvalidCursorError) -> JSONResponse:
         return _error(400, str(exc))
+
+    @app.exception_handler(InvalidFilterError)
+    def _bad_filter(request: Request, exc: InvalidFilterError) -> JSONResponse:
+        return _error(422, str(exc))
 
     @app.exception_handler(DBAPIError)
     def _database(request: Request, exc: DBAPIError) -> JSONResponse:
