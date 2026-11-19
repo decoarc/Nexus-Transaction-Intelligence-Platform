@@ -80,11 +80,26 @@ def test_rejected_and_system_transfers_do_not_count(clean_db: Engine) -> None:
     assert _dc(clean_db) == []
 
 
-def test_high_frequency_severity_grows_with_count(clean_db: Engine) -> None:
-    _sends(clean_db, [T0 + timedelta(seconds=30 * i) for i in range(40)])  # 40 em 20 min
-    hits = _hf(clean_db)
-    assert {h.severity for h in hits} == {"high"}  # 40 = 2x o limite
-    assert len(hits) == 1
+def test_velocity_contents_do_not_depend_on_slicing(clean_db: Engine) -> None:
+    morning = [T0 + timedelta(seconds=90 * i) for i in range(20)]  # 20 envios às 10h
+    afternoon = [DAY + timedelta(hours=14, seconds=60 * i) for i in range(45)]  # 45 às 14h
+    _sends(clean_db, morning + afternoon)
+    whole = _hf(clean_db)
+    first_half = _hf(clean_db, Period(DAY, DAY + timedelta(hours=12)))
+    assert whole == first_half  # mesmo gatilho, severidade, evidência e resumo
+    assert whole[0].details == {"count": 20, "sum_cents": 20 * 10_00}
+    assert whole[0].severity == "low"
+
+
+def test_concentration_contents_do_not_depend_on_slicing(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        dst = f.account(c)
+        for i in range(8):
+            f.transfer(c, f.account(c), dst, T0 + timedelta(minutes=i))
+        for i in range(20):
+            f.transfer(c, f.account(c), dst, DAY + timedelta(hours=15, minutes=i))
+    whole = _dc(clean_db)
+    assert whole == _dc(clean_db, Period(DAY, DAY + timedelta(hours=12)))
 
 
 def _fan_in(engine: Engine, offsets: list[timedelta], *, repeat: int = 1) -> tuple[int, list[int]]:
@@ -126,7 +141,7 @@ def test_evidence_lists_window_transfers(clean_db: Engine) -> None:
     [hit] = _hf(clean_db)
     refs = [e.ref_id for e in hit.evidence if e.type == "transfer"]
     assert refs == ids[:20]  # janela do gatilho (20º envio), em ordem de tempo
-    assert hit.details == {"count": 20, "sum_cents": 20 * 10_00, "peak_count": 21}
+    assert hit.details == {"count": 20, "sum_cents": 20 * 10_00}
 
     dst, fan_ids = _fan_in(clean_db, [timedelta(minutes=i) for i in range(8)])
     [conc] = _dc(clean_db)
@@ -136,5 +151,4 @@ def test_evidence_lists_window_transfers(clean_db: Engine) -> None:
         "distinct_sources": 8,
         "transfers": 8,
         "sum_cents": 8 * 10_00,
-        "peak_sources": 8,
     }

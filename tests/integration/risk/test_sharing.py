@@ -134,3 +134,31 @@ def test_shared_group_growth_keeps_existing_alerts(clean_db: Engine) -> None:
         assert dev != device_id
     with clean_db.begin() as c:
         assert persist_hits(c, rule_id, _devices(clean_db)) == 1
+
+
+def test_sharing_contents_are_as_of_trigger(clean_db: Engine) -> None:
+    _, accounts = _device_group(clean_db, [1, 2, 3, 10, 11])
+    late = {h.account_id: h for h in _devices(clean_db)}
+    early = {h.account_id: h for h in _devices(clean_db, Period(D0, day(4)))}
+    for account_id in accounts[:3]:
+        assert late[account_id] == early[account_id]
+    hit = late[accounts[0]]
+    assert hit.severity == "low"
+    assert hit.details == {"group_customers": 3}
+    [ev] = hit.evidence
+    assert ev.details is not None
+    assert sorted(ev.details["other_accounts"]) == sorted(accounts[1:3])
+    assert late[accounts[4]].details == {"group_customers": 5}
+
+
+def test_identifier_ignores_accounts_created_later(clean_db: Engine) -> None:
+    phone = b"" * 32
+    with clean_db.begin() as c:
+        owners = [f.customer(c) for _ in range(3)]
+        for i, owner in enumerate(owners):
+            f.account(c, owner)
+            f.identifier(c, owner, "phone", phone, day(i))
+        newer = f.account(c, owners[0], created_at=day(20))
+    assert newer not in {h.account_id for h in _identifiers(clean_db, Period(D0, day(10)))}
+    hits = {h.account_id: h for h in _identifiers(clean_db)}
+    assert hits[newer].trigger_at == day(20)

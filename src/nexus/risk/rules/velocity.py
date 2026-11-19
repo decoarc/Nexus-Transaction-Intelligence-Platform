@@ -68,16 +68,15 @@ ORDER BY t.created_at, t.id
 """
 
 
-def _first_and_peak(rows: Sequence[Row[Any]]) -> list[tuple[Row[Any], int]]:
-    """Por (conta, dia): a primeira linha que atingiu o limite e o maior valor do dia."""
-    chosen: dict[tuple[int, datetime], tuple[Row[Any], int]] = {}
+def _first_per_day(rows: Sequence[Row[Any]]) -> list[Row[Any]]:
+    """Por (conta, dia): a primeira linha que atingiu o limite (as linhas vêm em ordem de tempo).
+
+    Severidade e resumo usam só o que se sabia nesse instante, nunca o resto do dia: assim o
+    alerta não depende de onde o período começa ou termina (rodar em fatias dá o mesmo alerta).
+    """
+    chosen: dict[tuple[int, datetime], Row[Any]] = {}
     for row in rows:
-        key = (row.account_id, day_window(row.created_at)[0])
-        if key not in chosen:
-            chosen[key] = (row, row.n)
-        else:
-            first, peak = chosen[key]
-            chosen[key] = (first, max(peak, row.n))
+        chosen.setdefault((row.account_id, day_window(row.created_at)[0]), row)
     return list(chosen.values())
 
 
@@ -97,7 +96,7 @@ def high_frequency(conn: Connection, params: Mapping[str, Any], period: Period) 
         },
     ).all()
     hits = []
-    for row, peak in _first_and_peak(rows):
+    for row in _first_per_day(rows):
         ids = conn.scalars(
             text(HIGH_FREQUENCY_EVIDENCE),
             {
@@ -111,9 +110,9 @@ def high_frequency(conn: Connection, params: Mapping[str, Any], period: Period) 
             Hit(
                 account_id=row.account_id,
                 trigger_at=row.created_at,
-                severity=severity_by_ratio(peak, min_count),
+                severity=severity_by_ratio(row.n, min_count),
                 evidence=tuple(Evidence("transfer", i) for i in ids),
-                details={"count": int(row.n), "sum_cents": int(row.total), "peak_count": peak},
+                details={"count": int(row.n), "sum_cents": int(row.total)},
             )
         )
     return hits
@@ -136,7 +135,7 @@ def destination_concentration(
         },
     ).all()
     hits = []
-    for row, peak in _first_and_peak(rows):
+    for row in _first_per_day(rows):
         window = conn.execute(
             text(CONCENTRATION_EVIDENCE),
             {
@@ -150,13 +149,12 @@ def destination_concentration(
             Hit(
                 account_id=row.account_id,
                 trigger_at=row.created_at,
-                severity=severity_by_ratio(peak, min_sources),
+                severity=severity_by_ratio(row.n, min_sources),
                 evidence=tuple(Evidence("transfer", w.id) for w in window[:MAX_EVIDENCE]),
                 details={
                     "distinct_sources": int(row.n),
                     "transfers": len(window),
                     "sum_cents": sum(int(w.amount_cents) for w in window),
-                    "peak_sources": peak,
                 },
             )
         )

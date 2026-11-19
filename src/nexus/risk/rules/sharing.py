@@ -9,6 +9,7 @@ então um membro novo não recria os alertas dos antigos.
 
 from collections import defaultdict
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Connection, text
@@ -41,7 +42,7 @@ ranked AS (
 reach AS (
     SELECT group_key, first_at AS reach_at, n FROM ranked WHERE rn = :min_customers
 )
-SELECT l.group_key, l.ref_id, l.kind, l.account_id, r.n,
+SELECT l.group_key, l.ref_id, l.kind, l.account_id, l.customer_id, l.linked_at,
        GREATEST(r.reach_at, l.linked_at) AS trigger_at
 FROM links l JOIN reach r ON r.group_key = l.group_key
 ORDER BY l.group_key, l.account_id
@@ -55,13 +56,14 @@ JOIN accounts a ON a.id = ad.account_id
 WHERE a.kind = 'customer' AND ad.first_seen_at < :end
 """
 
-# Um vínculo de identificador pertence ao cliente: todas as contas dele entram no grupo.
+# Um vínculo de identificador pertence ao cliente: as contas dele entram no grupo, cada uma a
+# partir do momento em que existe (conta aberta depois do identificador entra quando é aberta).
 IDENTIFIER_LINKS = """
 SELECT CONCAT(ci.type, ':', HEX(ci.value_hash)) AS group_key, ci.id AS ref_id, ci.type AS kind,
-       a.id AS account_id, ci.customer_id, ci.created_at AS linked_at
+       a.id AS account_id, ci.customer_id, GREATEST(ci.created_at, a.created_at) AS linked_at
 FROM customer_identifiers ci
 JOIN accounts a ON a.customer_id = ci.customer_id AND a.kind = 'customer'
-WHERE ci.created_at < :end
+WHERE ci.created_at < :end AND a.created_at < :end
 """
 
 
@@ -84,22 +86,32 @@ def _shared(
         text(GROUPS.format(links=links_sql)),
         {"end": period.end, "min_customers": int(params["min_customers"])},
     ).all()
-    members: dict[str, list[int]] = defaultdict(list)
+    # Tudo é calculado no instante do gatilho de cada conta (sem olhar vínculos posteriores):
+    # o alerta é o mesmo qualquer que seja o fim do período.
+    customer_first: dict[str, dict[int, datetime]] = defaultdict(dict)
+    account_links: dict[str, list[tuple[int, datetime]]] = defaultdict(list)
     for row in rows:
-        members[row.group_key].append(row.account_id)
+        firsts = customer_first[row.group_key]
+        if row.customer_id not in firsts or row.linked_at < firsts[row.customer_id]:
+            firsts[row.customer_id] = row.linked_at
+        account_links[row.group_key].append((row.account_id, row.linked_at))
     hits = []
     for row in rows:
-        others = [a for a in members[row.group_key] if a != row.account_id][:MAX_OTHERS]
-        details: dict[str, Any] = {"other_accounts": others, "group_customers": int(row.n)}
+        at = row.trigger_at
+        n = sum(1 for first in customer_first[row.group_key].values() if first <= at)
+        others = sorted(
+            a for a, linked in account_links[row.group_key] if linked <= at and a != row.account_id
+        )[:MAX_OTHERS]
+        details: dict[str, Any] = {"other_accounts": others, "group_customers": n}
         if row.kind is not None:
             details["type"] = row.kind
         hits.append(
             Hit(
                 account_id=row.account_id,
-                trigger_at=row.trigger_at,
-                severity=_severity(int(row.n)),
+                trigger_at=at,
+                severity=_severity(n),
                 evidence=(Evidence(evidence_type, int(row.ref_id), details),),
-                details={"group_customers": int(row.n)},
+                details={"group_customers": n},
             )
         )
     return first_per_account_day(hits)

@@ -187,6 +187,35 @@ def _families(conn: Connection) -> set[int]:
     return {int(r[0]) for r in rows}
 
 
+UNIT_LABEL: Mapping[Unit, str] = {"account": "contas", "customer": "clientes"}
+
+
+def family_false_positives(conn: Connection, code: str) -> int:
+    """Falsos positivos da regra que pertencem a famílias, na unidade da regra."""
+    unit = TARGETS[code].unit
+    alerted = _to_unit(conn, _alerted_accounts(conn, code), unit)
+    families = _to_unit(conn, _families(conn), unit)
+    return len((alerted & families) - _relevant(conn, code))
+
+
+def cross_hits(conn: Connection, code: str) -> dict[str, int]:
+    """Alertados da regra que estão em cenários de outro tipo (qualquer papel), na unidade da
+    regra. Só tipos com pelo menos um acerto, em ordem alfabética."""
+    target = TARGETS[code]
+    alerted = _to_unit(conn, _alerted_accounts(conn, code), target.unit)
+    types = sorted(
+        str(r[0]) for r in conn.execute(text("SELECT DISTINCT case_type FROM ground_truth_cases"))
+    )
+    out: dict[str, int] = {}
+    for case_type in types:
+        if case_type == target.case_type:
+            continue
+        hit = alerted & _to_unit(conn, _ground_truth(conn, case_type, None), target.unit)
+        if hit:
+            out[case_type] = len(hit)
+    return out
+
+
 def _scalar(conn: Connection, sql: str) -> int:
     return int(conn.scalar(text(sql)) or 0)
 
@@ -265,32 +294,28 @@ def _build(conn: Connection) -> str:
         "Alertas que caem em contas de *outro* tipo de cenário (qualquer papel). Informativo: não",
         "contam como acerto na tabela principal.",
         "",
-        "| Regra | Outros cenários atingidos (contas) |",
-        "| --- | --- |",
+        "| Regra | Unidade | Outros cenários atingidos |",
+        "| --- | --- | --- |",
     ]
-    case_types = [t for t, _ in cases]
     for code, target in TARGETS.items():
-        alerted = _alerted_accounts(conn, code)
-        cross = [
-            f"{t}: {len(alerted & _ground_truth(conn, t, None))}"
-            for t in case_types
-            if t != target.case_type and alerted & _ground_truth(conn, t, None)
-        ]
-        out.append(f"| `{code}` | {', '.join(cross) or '—'} |")
+        cross = ", ".join(f"{t}: {n}" for t, n in cross_hits(conn, code).items())
+        out.append(f"| `{code}` | {UNIT_LABEL[target.unit]} | {cross or '—'} |")
 
-    families = _families(conn)
     out += [
         "",
         "## Por que as regras erram",
         "",
         "- **Famílias legítimas.** O gerador cria famílias de 2 a 3 clientes que dividem endereço e"
         " dispositivo, fora do ground truth. Quando chegam a 3 clientes, disparam as regras de"
-        " compartilhamento. Contas alertadas que pertencem a famílias e não ao cenário-alvo:",
+        " compartilhamento. Falsos positivos que são famílias (na unidade da tabela principal):",
     ]
     for code in ("shared_device", "shared_identifier"):
-        alerted = _alerted_accounts(conn, code)
-        target_accounts = _ground_truth(conn, TARGETS[code].case_type, None)
-        out.append(f"  - `{code}`: {len((alerted & families) - target_accounts)}")
+        fp = rule_metrics(conn, code)
+        unit = UNIT_LABEL[TARGETS[code].unit]
+        out.append(
+            f"  - `{code}`: {family_false_positives(conn, code)} de"
+            f" {fp.alerted - fp.true_positives} {unit}"
+        )
     out += [
         "- **Conta `system` excluída.** Ela origina o depósito inicial de todas as contas e os"
         " aportes; é interna e não pertence a um cliente, então nenhuma regra a considera.",

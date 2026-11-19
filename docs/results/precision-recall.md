@@ -78,19 +78,19 @@ padrão da versão ativa.
 Alertas que caem em contas de *outro* tipo de cenário (qualquer papel). Informativo: não
 contam como acerto na tabela principal.
 
-| Regra | Outros cenários atingidos (contas) |
-| --- | --- |
-| `high_frequency` | — |
-| `destination_concentration` | — |
-| `circular_transfer` | — |
-| `shared_device` | cycle: 2, shared_identifier: 1, smurfing: 1 |
-| `shared_identifier` | cycle: 2, shared_device: 1, smurfing: 1 |
+| Regra | Unidade | Outros cenários atingidos |
+| --- | --- | --- |
+| `high_frequency` | contas | — |
+| `destination_concentration` | contas | — |
+| `circular_transfer` | contas | — |
+| `shared_device` | contas | cycle: 2, shared_identifier: 1, smurfing: 1 |
+| `shared_identifier` | clientes | cycle: 2, shared_device: 1, smurfing: 1 |
 
 ## Por que as regras erram
 
-- **Famílias legítimas.** O gerador cria famílias de 2 a 3 clientes que dividem endereço e dispositivo, fora do ground truth. Quando chegam a 3 clientes, disparam as regras de compartilhamento. Contas alertadas que pertencem a famílias e não ao cenário-alvo:
-  - `shared_device`: 38
-  - `shared_identifier`: 44
+- **Famílias legítimas.** O gerador cria famílias de 2 a 3 clientes que dividem endereço e dispositivo, fora do ground truth. Quando chegam a 3 clientes, disparam as regras de compartilhamento. Falsos positivos que são famílias (na unidade da tabela principal):
+  - `shared_device`: 38 de 38 contas
+  - `shared_identifier`: 38 de 38 clientes
 - **Conta `system` excluída.** Ela origina o depósito inicial de todas as contas e os aportes; é interna e não pertence a um cliente, então nenhuma regra a considera.
 - **Aporte antes de cada cenário.** Cada conta que age num cenário recebe um aporte da conta `system` de 1 a 6 h antes (decisão da Fase 1). As regras não usam esse sinal, mas uma regra simples de "aporte seguido de envio" o acharia; é um atalho a evitar.
 - **Ruído com o mesmo formato.** Clientes comuns também fazem várias transferências seguidas ou recebem de várias origens; limites mais baixos aumentam o recall às custas da precisão (ver Sensibilidade).

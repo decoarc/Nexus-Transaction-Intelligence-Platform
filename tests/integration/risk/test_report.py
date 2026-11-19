@@ -11,7 +11,13 @@ from nexus.risk.catalog import sync_catalog
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Hit
 from nexus.risk.persist import persist_hits
-from nexus.risk.report import Metrics, build_report, rule_metrics
+from nexus.risk.report import (
+    Metrics,
+    build_report,
+    cross_hits,
+    family_false_positives,
+    rule_metrics,
+)
 from tests.integration import risk_factories as f
 
 pytestmark = pytest.mark.integration
@@ -109,3 +115,27 @@ def test_sweep_does_not_write_alerts(clean_db: Engine) -> None:
     build_report(clean_db)
     with clean_db.connect() as c:
         assert c.scalar(text("SELECT COUNT(*) FROM risk_alerts")) == before
+
+
+def test_family_false_positives_use_the_rule_unit(clean_db: Engine) -> None:
+    home = b"" * 32
+    with clean_db.begin() as c:
+        mom, kid = f.customer(c), f.customer(c)
+        accounts = [f.account(c, mom), f.account(c, mom), f.account(c, kid)]
+        f.identifier(c, mom, "address", home, T)
+        f.identifier(c, kid, "address", home, T)
+        _alert(c, "shared_identifier", accounts)
+        _alert(c, "shared_device", accounts)
+    with clean_db.connect() as c:
+        assert family_false_positives(c, "shared_identifier") == 2  # clientes
+        assert family_false_positives(c, "shared_device") == 3  # contas
+
+
+def test_cross_hits_use_the_rule_unit(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        owner = f.customer(c)
+        a1, a2 = f.account(c, owner), f.account(c, owner)
+        _case(c, "cycle", {a1: "member", a2: "member"})
+        _alert(c, "shared_identifier", [a1, a2])
+    with clean_db.connect() as c:
+        assert cross_hits(c, "shared_identifier") == {"cycle": 1}

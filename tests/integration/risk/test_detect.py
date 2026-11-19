@@ -38,6 +38,20 @@ def _alert_keys(engine: Engine) -> set[tuple[str, int, object]]:
     return {(code, account_id, start) for code, account_id, start in rows}
 
 
+def _alert_contents(engine: Engine) -> set[tuple[object, ...]]:
+    """Chave, severidade e evidências de cada alerta (sem ids gerados pelo banco)."""
+    with engine.connect() as c:
+        rows = c.execute(
+            text(
+                "SELECT r.code, a.account_id, a.window_start, a.severity,"
+                " e.evidence_type, e.ref_id, CAST(e.details AS CHAR)"
+                " FROM risk_alerts a JOIN risk_rules r ON r.id = a.rule_id"
+                " LEFT JOIN alert_evidence e ON e.alert_id = a.id"
+            )
+        ).all()
+    return {tuple(r) for r in rows}
+
+
 def _count(engine: Engine, table: str) -> int:
     with engine.connect() as c:
         return int(c.scalar(text(f"SELECT COUNT(*) FROM {table}")) or 0)
@@ -71,14 +85,14 @@ def test_detect_twice_is_idempotent(clean_db: Engine) -> None:
 def test_sliced_runs_equal_full_run(clean_db: Engine) -> None:
     period = _load_tiny(clean_db)
     run_detection(clean_db, period)
-    full = _alert_keys(clean_db)
+    full = _alert_contents(clean_db)
     with clean_db.begin() as c:
         c.execute(text("DELETE FROM alert_evidence"))
         c.execute(text("DELETE FROM risk_alerts"))
     middle = period.start + (period.end - period.start) / 2
     run_detection(clean_db, Period(period.start, middle))
     run_detection(clean_db, Period(middle, period.end))
-    assert _alert_keys(clean_db) == full
+    assert _alert_contents(clean_db) == full
 
 
 def test_detect_only_selected_rules(clean_db: Engine) -> None:

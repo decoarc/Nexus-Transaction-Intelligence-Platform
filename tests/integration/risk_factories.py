@@ -21,7 +21,11 @@ FUNDED_AT = datetime(2025, 1, 1)
 
 
 def account(
-    conn: Connection, customer_id: int | None = None, *, balance: int = 1_000_000_00
+    conn: Connection,
+    customer_id: int | None = None,
+    *,
+    balance: int = 1_000_000_00,
+    created_at: datetime = FUNDED_AT,
 ) -> int:
     """Conta de cliente já financiada pela conta system (que as regras ignoram)."""
     system_account_public_id(conn)
@@ -29,7 +33,10 @@ def account(
     account_id = int(
         conn.execute(
             insert(schema.accounts).values(
-                public_id=uuid4().bytes, customer_id=owner, kind="customer"
+                public_id=uuid4().bytes,
+                customer_id=owner,
+                kind="customer",
+                created_at=created_at,
             )
         ).lastrowid
     )
