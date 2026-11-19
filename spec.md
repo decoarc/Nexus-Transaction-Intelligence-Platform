@@ -1,6 +1,6 @@
 # Nexus — Transaction Intelligence Platform
 
-**Versão:** 0.2 — Proposta refinada após revisão arquitetural
+**Versão:** 0.3 — Ajustes da Fase 1 (sem `pending`, tarefas via poe, ground truth normalizado)
 **Status:** Pronto para implementação (Fase 1)
 **Tipo:** Projeto de portfólio — Backend Python / MySQL / Data Engineering
 
@@ -89,7 +89,7 @@ Synthetic Data Generator (Python) ──► ground_truth (cenários marcados)
 | `accounts`           | Contas; `status`, `balance` materializado, `version` para controle otimista  |
 | `devices`            | Dispositivos (fingerprint em hash)                                           |
 | `account_devices`    | Conta ↔ dispositivo, com `first_seen_at` e `last_seen_at`                    |
-| `transfers`          | Intenção de transferência; estado `pending → posted / rejected`; append-only |
+| `transfers`          | Transferência gravada já como `posted` ou `rejected` na mesma transação das partidas (sem estado `pending`); append-only |
 | `ledger_entries`     | Partidas dobradas (débito/crédito) por transferência; imutáveis              |
 | `idempotency_keys`   | Chave única, hash do request, resposta armazenada, expiração                 |
 | `risk_rules`         | Catálogo de regras com `version` e parâmetros                                |
@@ -97,7 +97,8 @@ Synthetic Data Generator (Python) ──► ground_truth (cenários marcados)
 | `alert_evidence`     | Evidências do alerta (ids de transferências, contas, caminhos)               |
 | `analysis_jobs`      | Fila de jobs: `status`, `attempts`, `run_after`, `locked_by`, `last_error`    |
 | `sync_state`         | Marca d'água por tabela para o pipeline do BigQuery                          |
-| `ground_truth_cases` | Cenários suspeitos plantados pelo gerador (tipo, contas envolvidas)          |
+| `ground_truth_cases` | Cenários suspeitos plantados pelo gerador (tipo, janela, seed)               |
+| `ground_truth_case_accounts` | Contas de cada cenário e seu papel (`member`, `source`, `collector`, `actor`) |
 
 ### 5.3 Invariantes (testados)
 
@@ -201,7 +202,7 @@ Regras em SQL, orquestradas em Python, executadas como jobs:
 - Tratamento de falhas: retry de deadlock, jobs com backoff, pipeline reexecutável.
 - Logs estruturados (JSON) com `request_id` e `job_id`.
 - Credenciais via variáveis de ambiente; nenhum segredo no repositório.
-- Ambiente reproduzível: `docker compose up` e `make seed`.
+- Ambiente reproduzível: `docker compose up` e `uv run poe seed`.
 - Testes de integração sempre contra MySQL real (Testcontainers), nunca SQLite.
 
 ## 8. Testes
@@ -253,7 +254,7 @@ A fila de jobs pode ser antecipada para a Fase 3 se as regras rodarem como jobs 
 
 ## 12. Critérios de sucesso
 
-- `docker compose up && make seed && make test` funciona em máquina limpa.
+- `docker compose up -d && uv run poe migrate && uv run poe seed && uv run poe check` funciona em máquina limpa.
 - Invariantes do ledger e testes de concorrência passando na CI.
 - Toda afirmação de desempenho tem `EXPLAIN ANALYZE` ou benchmark versionado.
 - Precisão e recall publicados para cada regra.
