@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -118,3 +119,68 @@ def test_cli_seed_exit_code(
     assert result.exit_code == 0, result.output
     assert "transfers" in result.output
     assert _count(clean_db, "ground_truth_cases") == 5
+
+
+def test_invalid_config_with_reset_keeps_existing_data(
+    clean_db: Engine, cfg: GeneratorConfig
+) -> None:
+    load_dataset(clean_db, cfg, reset=False)
+    before = _count(clean_db, "transfers")
+    with pytest.raises(ValueError, match="não comporta"):
+        load_dataset(clean_db, replace(cfg, customers=5, cycles=3), reset=True)
+    assert _count(clean_db, "transfers") == before
+
+
+def test_cli_reports_invalid_config_without_traceback(
+    clean_db: Engine, mysql_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexus.cli
+
+    bad = replace(config_for("tiny", 1, P), customers=5, cycles=3)
+    monkeypatch.setattr(nexus.cli, "config_for", lambda *a, **k: bad)
+    monkeypatch.setenv("NEXUS_DATABASE_URL", mysql_url)
+    get_settings.cache_clear()
+    try:
+        result = CliRunner().invoke(app, ["seed", "--profile", "tiny", "--reset"])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, ValueError)
+    assert "não comporta" in result.output
+
+
+def test_check_ledger_detects_entry_on_wrong_account(
+    clean_db: Engine, cfg: GeneratorConfig
+) -> None:
+    """Crédito na conta errada: 2 partidas somando zero e saldos coerentes, mas destino errado."""
+    load_dataset(clean_db, cfg, reset=False)
+    with clean_db.begin() as c:
+        t = c.execute(
+            text(
+                "SELECT id, destination_account_id, amount_cents FROM transfers"
+                " WHERE status = 'posted' AND source_account_id <> 1 ORDER BY id LIMIT 1"
+            )
+        ).one()
+        wrong = c.scalar(
+            text(
+                "SELECT id FROM accounts WHERE kind = 'customer' AND id <> :d"
+                " AND id NOT IN (SELECT account_id FROM ledger_entries WHERE transfer_id = :t)"
+                " ORDER BY id LIMIT 1"
+            ),
+            {"d": t.destination_account_id, "t": t.id},
+        )
+        c.execute(
+            text(
+                "UPDATE ledger_entries SET account_id = :w"
+                " WHERE transfer_id = :t AND amount_cents > 0"
+            ),
+            {"w": wrong, "t": t.id},
+        )
+        for acc, delta in ((t.destination_account_id, -t.amount_cents), (wrong, t.amount_cents)):
+            c.execute(
+                text("UPDATE accounts SET balance_cents = balance_cents + :d WHERE id = :a"),
+                {"d": delta, "a": acc},
+            )
+    with clean_db.connect() as c:
+        violations = check_ledger(c)
+    assert any("transferências posted" in v and str(t.id) in v for v in violations)

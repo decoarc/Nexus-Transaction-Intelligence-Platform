@@ -32,11 +32,11 @@ def seed(
 ) -> None:
     """Gera dados sintéticos com cenários de fraude e carrega no MySQL."""
     settings = get_settings()
-    cfg = config_for(profile.value, seed=seed, pepper=settings.pii_pepper.get_secret_value())
     engine = make_engine(settings.database_url)
     try:
+        cfg = config_for(profile.value, seed=seed, pepper=settings.pii_pepper.get_secret_value())
         report = load_dataset(engine, cfg, reset=reset)
-    except DatabaseNotEmptyError as exc:
+    except (DatabaseNotEmptyError, ValueError) as exc:
         typer.echo(f"erro: {exc}", err=True)
         raise typer.Exit(1) from exc
 

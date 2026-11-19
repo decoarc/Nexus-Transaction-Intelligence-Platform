@@ -6,13 +6,17 @@ SAMPLE = 10
 
 CHECKS: tuple[tuple[str, str], ...] = (
     (
-        "transferências posted sem exatamente 2 partidas somando zero",
+        "transferências posted sem exatamente débito na origem e crédito no destino",
         """
         SELECT t.id FROM transfers t
         LEFT JOIN ledger_entries e ON e.transfer_id = t.id
         WHERE t.status = 'posted'
         GROUP BY t.id
-        HAVING COUNT(e.id) <> 2 OR COALESCE(SUM(e.amount_cents), 0) <> 0
+        HAVING COUNT(e.id) <> 2
+            OR SUM(e.account_id = t.source_account_id
+                   AND e.amount_cents = -t.amount_cents) <> 1
+            OR SUM(e.account_id = t.destination_account_id
+                   AND e.amount_cents = t.amount_cents) <> 1
         """,
     ),
     (

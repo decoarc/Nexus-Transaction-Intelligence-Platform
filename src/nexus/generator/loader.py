@@ -67,6 +67,8 @@ def load_dataset(
     engine: Engine, cfg: GeneratorConfig, *, reset: bool, batch_size: int = 5_000
 ) -> LoadReport:
     started = time.perf_counter()
+    # Valida a config (build_dataset levanta ValueError) antes de qualquer TRUNCATE.
+    ds = build_dataset(cfg)
     with engine.begin() as conn:
         if reset:
             _truncate_all(conn)
@@ -75,7 +77,6 @@ def load_dataset(
                 f"banco já contém dados ({', '.join(non_empty)}); use --reset para recarregar"
             )
 
-    ds = build_dataset(cfg)
     counts: dict[str, int] = {}
     for name, rows in ds.rows().items():
         counts[name] = _insert(engine, metadata.tables[name], rows, batch_size)
