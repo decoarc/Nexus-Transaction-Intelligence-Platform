@@ -17,5 +17,16 @@ services:
       timeout: 5s
       retries: 30
 
+  api:
+    build: .
+    env_file: .env
+    environment:
+      NEXUS_DATABASE_URL: mysql+pymysql://nexus:nexus@mysql:3306/nexus
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
 volumes:
   mysql-data:

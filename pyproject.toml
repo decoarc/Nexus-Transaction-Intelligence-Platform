@@ -68,5 +68,5 @@ test = "pytest"
 test-unit = "pytest -m 'not integration'"
 migrate = "alembic upgrade head"
 seed = "nexus seed --profile small --reset"
-api = "uvicorn nexus.api.main:app --reload"
+api = "uvicorn nexus.api.main:app --reload --no-access-log"
 check = ["lint", "fmt-check", "types", "test"]
