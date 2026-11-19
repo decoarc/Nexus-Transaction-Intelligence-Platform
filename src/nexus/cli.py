@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated
 
@@ -8,6 +9,8 @@ from nexus.db.engine import make_engine
 from nexus.db.invariants import check_ledger
 from nexus.generator.config import config_for
 from nexus.generator.loader import DatabaseNotEmptyError, load_dataset
+from nexus.risk.detect import data_period, run_detection
+from nexus.risk.model import Period
 
 app = typer.Typer(help="Nexus — Transaction Intelligence Platform", no_args_is_help=True)
 
@@ -52,3 +55,41 @@ def seed(
             typer.echo(f"invariante violado: {v}", err=True)
         raise typer.Exit(1)
     typer.echo("ledger consistente")
+
+
+def _utc_naive(value: str) -> datetime:
+    """Data ISO 8601; sem fuso é tratada como UTC."""
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+@app.command()
+def detect(
+    start: Annotated[
+        str | None, typer.Option("--from", help="Início (ISO 8601, UTC se sem fuso)")
+    ] = None,
+    end: Annotated[str | None, typer.Option("--to", help="Fim exclusivo (ISO 8601)")] = None,
+    rule: Annotated[
+        list[str] | None, typer.Option("--rule", help="Roda só esta regra (repetível)")
+    ] = None,
+) -> None:
+    """Roda as regras de risco sobre um período e grava os alertas novos."""
+    engine = make_engine(get_settings().database_url)
+    try:
+        with engine.connect() as conn:
+            default = data_period(conn)
+        period = Period(
+            default.start if start is None else _utc_naive(start),
+            default.end if end is None else _utc_naive(end),
+        )
+        report = run_detection(engine, period, codes=rule)
+    except ValueError as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        engine.dispose()
+
+    typer.echo(f"período {period.start.isoformat()} até {period.end.isoformat()}")
+    for code, n in report.new_alerts.items():
+        typer.echo(f"{code:<28}{n:>8,} alertas novos")
+    typer.echo(f"{'tempo':<28}{report.seconds:>9.1f}s")

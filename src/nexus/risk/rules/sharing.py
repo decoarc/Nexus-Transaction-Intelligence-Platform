@@ -78,6 +78,8 @@ def _shared(
     params: Mapping[str, Any],
     period: Period,
 ) -> list[Hit]:
+    if period.is_empty:  # como nas outras regras: período vazio não dispara nada
+        return []
     rows = conn.execute(
         text(GROUPS.format(links=links_sql)),
         {"end": period.end, "min_customers": int(params["min_customers"])},
