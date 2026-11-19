@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXUS_PII_PEPPER: pepper-de-ci-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Instalar dependências
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run poe lint
+      - name: Formatação
+        run: uv run poe fmt-check
+      - name: Tipos
+        run: uv run poe types
+      - name: Testes (MySQL 8.4 via Testcontainers)
+        run: uv run poe test
