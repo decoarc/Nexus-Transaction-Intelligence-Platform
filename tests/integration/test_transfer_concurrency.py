@@ -40,7 +40,7 @@ def _req(src: UUID, dst: UUID, amount: int) -> TransferRequest:
 
 def _balances(engine: Engine, refs: list[AccountRef]) -> list[int]:
     with engine.connect() as c:
-        by_id = dict(
+        by_id: dict[int, int] = dict(
             c.execute(
                 text("SELECT id, balance_cents FROM accounts WHERE id IN :ids").bindparams(
                     ids=tuple(r.id for r in refs)

@@ -55,6 +55,8 @@ def test_random_sequences_preserve_ledger(
             assert out.body["status"] == "rejected"
 
     with clean_db.connect() as c:
-        balances = dict(c.execute(text("SELECT id, balance_cents FROM accounts")).all())
+        balances: dict[int, int] = dict(
+            c.execute(text("SELECT id, balance_cents FROM accounts")).all()
+        )
         assert [balances[a.id] for a in accounts] == model
         assert check_ledger(c) == []
