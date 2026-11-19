@@ -6,9 +6,11 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
@@ -22,7 +24,14 @@ from nexus.transfers.errors import (
     IdempotencyConflictError,
     InvalidTransferError,
 )
-from nexus.transfers.models import TransferRequest
+from nexus.transfers.models import AccountOut, EntryOut, Page, TransferOut, TransferRequest
+from nexus.transfers.queries import (
+    InvalidCursorError,
+    TransferStatus,
+    get_account,
+    list_entries,
+    list_transfers,
+)
 from nexus.transfers.service import post_transfer
 
 log = logging.getLogger("nexus.api")
@@ -38,6 +47,7 @@ def get_engine(request: Request) -> Engine:
 
 
 EngineDep = Annotated[Engine, Depends(get_engine)]
+Limit = Annotated[int, Query(ge=1, le=200)]
 
 
 def _error(status: int, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -99,6 +109,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     def _conflict(request: Request, exc: IdempotencyConflictError) -> JSONResponse:
         return _error(409, str(exc))
 
+    @app.exception_handler(InvalidCursorError)
+    def _bad_cursor(request: Request, exc: InvalidCursorError) -> JSONResponse:
+        return _error(400, str(exc))
+
     @app.exception_handler(DBAPIError)
     def _database(request: Request, exc: DBAPIError) -> JSONResponse:
         if is_retryable(exc):
@@ -126,5 +140,41 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         outcome = post_transfer(engine, idempotency_key, body)
         headers = {"Idempotent-Replayed": "true"} if outcome.replayed else None
         return JSONResponse(outcome.body, status_code=outcome.status_code, headers=headers)
+
+    @app.get("/accounts/{account_id}")
+    def read_account(account_id: UUID, engine: EngineDep) -> AccountOut:
+        with engine.connect() as conn:
+            account = get_account(conn, account_id)
+        if account is None:
+            raise AccountNotFoundError(account_id)
+        return account
+
+    @app.get("/accounts/{account_id}/entries")
+    def read_entries(
+        account_id: UUID, engine: EngineDep, limit: Limit = 50, cursor: str | None = None
+    ) -> Page[EntryOut]:
+        with engine.connect() as conn:
+            return list_entries(conn, account_id, limit=limit, cursor=cursor)
+
+    @app.get("/transfers")
+    def read_transfers(
+        engine: EngineDep,
+        account_id: UUID | None = None,
+        status: TransferStatus | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: Limit = 50,
+        cursor: str | None = None,
+    ) -> Page[TransferOut]:
+        with engine.connect() as conn:
+            return list_transfers(
+                conn,
+                account_id=account_id,
+                status=status,
+                created_from=created_from,
+                created_to=created_to,
+                limit=limit,
+                cursor=cursor,
+            )
 
     return app

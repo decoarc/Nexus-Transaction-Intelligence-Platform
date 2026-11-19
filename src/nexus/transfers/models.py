@@ -39,3 +39,25 @@ def request_hash(req: TransferRequest) -> bytes:
     """SHA-256 do pedido em JSON canônico (chaves ordenadas, sem espaços)."""
     canonical = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).digest()
+
+
+class AccountOut(BaseModel):
+    id: UUID
+    kind: str
+    status: str
+    balance_cents: int
+    created_at: datetime
+
+
+class EntryOut(BaseModel):
+    """Partida do extrato: valor com sinal (negativo = saída) e a conta do outro lado."""
+
+    transfer_id: UUID
+    counterparty_account_id: UUID
+    amount_cents: int
+    created_at: datetime
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    next_cursor: str | None
