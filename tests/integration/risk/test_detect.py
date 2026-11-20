@@ -1,12 +1,14 @@
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, insert, text
 from typer.testing import CliRunner
 
 from nexus.cli import app
 from nexus.config import get_settings
 from nexus.generator.config import config_for
 from nexus.generator.loader import load_dataset
-from nexus.risk.detect import RULES, data_period, run_detection
+from nexus.db.schema import risk_rules
+from nexus.risk.catalog import sync_catalog
+from nexus.risk.detect import RULES, STATE_RULES, data_period, run_detection
 from nexus.risk.model import Period
 
 pytestmark = pytest.mark.integration
@@ -149,3 +151,42 @@ def test_cli_detect_inverted_period_and_unknown_rule(
         assert "erro:" in result.output
         assert "Traceback" not in result.output
         assert not isinstance(result.exception, ValueError)
+
+
+def test_sync_catalog_does_not_lock_in_steady_state(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        sync_catalog(c)
+    holder = clean_db.connect().execution_options(isolation_level="READ COMMITTED")
+    tx = holder.begin()
+    try:
+        sync_catalog(holder)  # transação aberta, sem commit
+        with clean_db.connect() as other:
+            other = other.execution_options(isolation_level="READ COMMITTED")
+            with other.begin():
+                other.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+                assert set(sync_catalog(other)) == CODES  # sem 1205
+            other.execute(text("SET SESSION innodb_lock_wait_timeout = 50"))
+    finally:
+        tx.rollback()
+        holder.close()
+
+
+def test_sync_catalog_still_deactivates_old_versions(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        c.execute(
+            insert(risk_rules).values(
+                code="high_frequency", version=0, description="antiga", params={}, is_active=1
+            )
+        )
+        sync_catalog(c)
+        active = c.execute(
+            text(
+                "SELECT code, version FROM risk_rules WHERE code = 'high_frequency' AND is_active = 1"
+            )
+        ).all()
+    assert {tuple(r) for r in active} == {("high_frequency", 1)}
+
+
+def test_state_rules_are_the_sharing_rules() -> None:
+    assert STATE_RULES == {"shared_device", "shared_identifier"}
+    assert STATE_RULES <= set(RULES)

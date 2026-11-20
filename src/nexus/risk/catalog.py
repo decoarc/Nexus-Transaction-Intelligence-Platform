@@ -61,10 +61,13 @@ def sync_catalog(conn: Connection, catalog: Sequence[RuleSpec] = CATALOG) -> dic
                     is_active=1,
                 )
             ).lastrowid
+        # Só toca linhas com `is_active` errado: em READ COMMITTED as que não casam não ficam
+        # travadas, então jobs simultâneos não se bloqueiam aqui no estado estável.
+        is_current = risk_rules.c.version == spec.version
         conn.execute(
             update(risk_rules)
-            .where(risk_rules.c.code == spec.code)
-            .values(is_active=(risk_rules.c.version == spec.version))
+            .where(risk_rules.c.code == spec.code, risk_rules.c.is_active != is_current)
+            .values(is_active=is_current)
         )
         ids[spec.code] = int(rule_id)
     return ids
