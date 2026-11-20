@@ -4,9 +4,9 @@ from typer.testing import CliRunner
 
 from nexus.cli import app
 from nexus.config import get_settings
+from nexus.db.schema import risk_rules
 from nexus.generator.config import config_for
 from nexus.generator.loader import load_dataset
-from nexus.db.schema import risk_rules
 from nexus.risk.catalog import sync_catalog
 from nexus.risk.detect import RULES, STATE_RULES, data_period, run_detection
 from nexus.risk.model import Period
@@ -181,12 +181,13 @@ def test_sync_catalog_still_deactivates_old_versions(clean_db: Engine) -> None:
         sync_catalog(c)
         active = c.execute(
             text(
-                "SELECT code, version FROM risk_rules WHERE code = 'high_frequency' AND is_active = 1"
+                "SELECT code, version FROM risk_rules"
+                " WHERE code = 'high_frequency' AND is_active = 1"
             )
         ).all()
     assert {tuple(r) for r in active} == {("high_frequency", 1)}
 
 
 def test_state_rules_are_the_sharing_rules() -> None:
-    assert STATE_RULES == {"shared_device", "shared_identifier"}
-    assert STATE_RULES <= set(RULES)
+    assert {"shared_device", "shared_identifier"} == STATE_RULES
+    assert set(RULES) >= STATE_RULES
