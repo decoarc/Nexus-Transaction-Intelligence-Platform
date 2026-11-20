@@ -1,0 +1,16 @@
+.venv
+.git
+.github
+.env
+.env.*
+.claude
+.agents
+.superpowers
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.hypothesis
+**/__pycache__
+docs
+tests
+data

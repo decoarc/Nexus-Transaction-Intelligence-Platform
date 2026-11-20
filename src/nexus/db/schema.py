@@ -180,7 +180,13 @@ idempotency_keys = Table(
     "idempotency_keys",
     metadata,
     _pk(),
-    Column("idem_key", mysql.VARCHAR(128), nullable=False, unique=True),
+    # Chave comparada byte a byte: com a collation padrão (_ai_ci), "abc" e "ABC" colidiriam.
+    Column(
+        "idem_key",
+        mysql.VARCHAR(128, charset="ascii", collation="ascii_bin"),
+        nullable=False,
+        unique=True,
+    ),
     Column("request_hash", HASH, nullable=False),
     _fk("transfer_id", "transfers.id", nullable=True),
     Column("response_status", mysql.SMALLINT(), nullable=True),

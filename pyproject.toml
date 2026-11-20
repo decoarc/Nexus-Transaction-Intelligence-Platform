@@ -8,10 +8,12 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "cryptography>=50.0.2",
+    "fastapi>=0.165.0",
     "pydantic-settings>=2.16.3",
     "pymysql>=1.2.4",
     "sqlalchemy>=2.0",
     "typer>=0.29.2",
+    "uvicorn[standard]>=0.54.0",
 ]
 
 [project.scripts]
@@ -23,6 +25,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
     "hypothesis>=6.170.15",
     "mypy>=2.4.1",
     "poethepoet>=0.49.0",
@@ -44,6 +47,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 strict = true
 files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
+explicit_package_bases = true
+mypy_path = ["src", "."]
 
 [[tool.mypy.overrides]]
 module = ["testcontainers.*"]
@@ -51,6 +56,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = ["integration: precisa de Docker"]
 addopts = "-ra --strict-markers"
 
@@ -62,4 +68,10 @@ test = "pytest"
 test-unit = "pytest -m 'not integration'"
 migrate = "alembic upgrade head"
 seed = "nexus seed --profile small --reset"
+api = "uvicorn nexus.api.main:app --reload --no-access-log"
+report = [
+    { cmd = "nexus seed --profile small --seed 42 --reset" },
+    { cmd = "nexus detect" },
+    { cmd = "nexus report" },
+]
 check = ["lint", "fmt-check", "types", "test"]
