@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, insert, select, update
+from sqlalchemy.exc import OperationalError
 
 from nexus.api.logging import JsonFormatter
 from nexus.db.schema import analysis_jobs
@@ -232,3 +233,39 @@ def test_logs_carry_job_id(clean_db: Engine, json_logs: _JsonLines) -> None:
     assert events["job_claimed"]["worker_id"] == "w-teste"
     assert events["job_claimed"]["job_type"] == "teste"
     assert events["job_claimed"]["attempt"] == 1
+
+
+def test_worker_survives_transient_database_errors(
+    clean_db: Engine, json_logs: _JsonLines, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexus.jobs.worker as worker_module
+
+    job_id = _add(clean_db)
+    from nexus.jobs.queue import claim as real_claim
+
+    calls: list[int] = []
+
+    def flaky_claim(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:  # MySQL reiniciando: conexão perdida
+            raise OperationalError("SELECT 1", {}, Exception("(2013, 'Lost connection')"))
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(worker_module, "claim", flaky_claim)
+    assert _worker(clean_db, {"teste": lambda e, p: None}).run(until_empty=True) == 1
+    assert _row(clean_db, job_id).status == "succeeded"
+    assert any(e["message"] == "worker_db_error" for e in json_logs.lines)
+
+
+def test_non_object_payload_fails_instead_of_blocking_the_queue(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        bad = c.execute(
+            insert(analysis_jobs).values(job_type="teste", payload=[1, 2], run_after=NOW)
+        ).lastrowid
+    good = _add(clean_db)
+    done: list[int] = []
+    _worker(clean_db, {"teste": lambda e, p: done.append(1)}).run(until_empty=True)
+    b = _row(clean_db, bad)
+    assert (b.status, b.attempts) == ("failed", 1)
+    assert _row(clean_db, good).status == "succeeded"
+    assert done == [1]

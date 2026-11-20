@@ -62,7 +62,8 @@ def test_enqueue_detect_on_empty_database_creates_nothing(
 ) -> None:
     result = _cli(mysql_url, monkeypatch, "jobs", "enqueue", "detect")
     assert result.exit_code == 0, result.output
-    assert "0 jobs criados" in result.output
+    assert "nenhum job criado" in result.output
+    assert "1970" not in result.output
     assert _jobs(clean_db) == []
 
 

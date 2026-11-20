@@ -148,6 +148,9 @@ def enqueue_detect(start: StartOpt = None, end: EndOpt = None, rule: RuleOpt = N
         raise typer.Exit(1) from exc
     finally:
         engine.dispose()
+    if period.is_empty:
+        typer.echo("sem transferências no período: nenhum job criado")
+        return
     typer.echo(f"período {period.start.isoformat()} até {period.end.isoformat()}")
     typer.echo(f"{created} jobs criados")
 

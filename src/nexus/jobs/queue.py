@@ -28,7 +28,7 @@ def utc_now() -> datetime:
 class ClaimedJob:
     id: int
     job_type: str
-    payload: dict[str, Any]
+    payload: Any  # um objeto JSON; outro valor vira InvalidJobError no worker
     attempts: int
     max_attempts: int
     claimed_at: datetime
@@ -92,7 +92,7 @@ def claim(engine: Engine, worker_id: str, now: datetime) -> ClaimedJob | None:
         return ClaimedJob(
             id=int(row.id),
             job_type=str(row.job_type),
-            payload=dict(row.payload),
+            payload=row.payload,
             attempts=int(row.attempts) + 1,
             max_attempts=int(row.max_attempts),
             claimed_at=now,

@@ -34,6 +34,7 @@ services:
     environment:
       NEXUS_DATABASE_URL: mysql+pymysql://nexus:nexus@mysql:3306/nexus
     command: ["/app/.venv/bin/nexus", "worker"]
+    restart: unless-stopped
     # SIGTERM: o worker termina o job atual e sai; 30 s antes do SIGKILL.
     stop_signal: SIGTERM
     stop_grace_period: 30s

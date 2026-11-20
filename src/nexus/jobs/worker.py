@@ -16,6 +16,7 @@ from types import FrameType
 from typing import Any
 
 from sqlalchemy import Engine
+from sqlalchemy.exc import DBAPIError
 
 from nexus.api.logging import job_id_var
 from nexus.jobs.queue import (
@@ -72,19 +73,35 @@ class Worker:
         """Processa jobs até `stop()` (ou até a fila esvaziar); devolve quantos processou."""
         processed = 0
         while not self._stop.is_set():
-            reclaimed = reclaim_orphans(self.engine, self.clock(), self.lock_timeout)
-            if reclaimed:
-                log.warning("jobs_reclaimed", extra=self._extra(count=reclaimed))
-            job = claim(self.engine, self.worker_id, self.clock())
-            if job is None:
-                if until_empty and not has_pending(self.engine, self.clock()):
-                    break
-                self._stop.wait(self.poll_interval)
+            try:
+                outcome = self._step(until_empty=until_empty)
+            except DBAPIError:
+                # Banco reiniciando ou rede caindo: o worker espera e tenta de novo (o pool
+                # reconecta com pool_pre_ping). Um job pego antes da falha vira órfão.
+                log.exception("worker_db_error", extra=self._extra())
+                self._stop.wait(max(self.poll_interval, 1.0))
                 continue
-            self._process(job)
-            processed += 1
+            if outcome == "done":
+                break
+            if outcome == "idle":
+                self._stop.wait(self.poll_interval)
+            else:
+                processed += 1
         log.info("worker_stopping", extra=self._extra(processed=processed))
         return processed
+
+    def _step(self, *, until_empty: bool) -> str:
+        """Uma volta do laço: "processed", "idle" (nada pronto) ou "done" (fila vazia)."""
+        reclaimed = reclaim_orphans(self.engine, self.clock(), self.lock_timeout)
+        if reclaimed:
+            log.warning("jobs_reclaimed", extra=self._extra(count=reclaimed))
+        job = claim(self.engine, self.worker_id, self.clock())
+        if job is None:
+            if until_empty and not has_pending(self.engine, self.clock()):
+                return "done"
+            return "idle"
+        self._process(job)
+        return "processed"
 
     def _process(self, job: ClaimedJob) -> None:
         token = job_id_var.set(job.id)
@@ -95,6 +112,8 @@ class Worker:
             try:
                 if handler is None:
                     raise InvalidJobError(f"tipo de job desconhecido: {job.job_type}")
+                if not isinstance(job.payload, dict):
+                    raise InvalidJobError(f"payload não é um objeto JSON: {job.payload!r:.200}")
                 handler(self.engine, job.payload)
             except InvalidJobError as exc:
                 self._record_failure(job, exc, None, extra)
