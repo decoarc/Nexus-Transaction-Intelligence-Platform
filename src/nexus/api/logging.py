@@ -1,4 +1,5 @@
-"""Logs estruturados em JSON, uma linha por evento, com o request_id da requisição (spec §7)."""
+"""Logs estruturados em JSON, uma linha por evento, com o request_id da requisição ou o job_id
+do job em execução (spec §7)."""
 
 import json
 import logging
@@ -8,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+job_id_var: ContextVar[int | None] = ContextVar("job_id", default=None)
 
 _STANDARD = set(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {"message", "asctime"}
 
@@ -20,6 +22,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             "request_id": request_id_var.get(),
+            "job_id": job_id_var.get(),
         }
         data.update({k: v for k, v in record.__dict__.items() if k not in _STANDARD})
         if record.exc_info:

@@ -1,13 +1,16 @@
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, insert, text
 from typer.testing import CliRunner
 
 from nexus.cli import app
 from nexus.config import get_settings
+from nexus.db.schema import risk_rules
 from nexus.generator.config import config_for
 from nexus.generator.loader import load_dataset
-from nexus.risk.detect import RULES, data_period, run_detection
+from nexus.risk.catalog import sync_catalog
+from nexus.risk.detect import RULES, STATE_RULES, data_period, run_detection
 from nexus.risk.model import Period
+from tests.integration.risk.alerts import alert_contents
 
 pytestmark = pytest.mark.integration
 
@@ -36,20 +39,6 @@ def _alert_keys(engine: Engine) -> set[tuple[str, int, object]]:
             )
         ).all()
     return {(code, account_id, start) for code, account_id, start in rows}
-
-
-def _alert_contents(engine: Engine) -> set[tuple[object, ...]]:
-    """Chave, severidade e evidências de cada alerta (sem ids gerados pelo banco)."""
-    with engine.connect() as c:
-        rows = c.execute(
-            text(
-                "SELECT r.code, a.account_id, a.window_start, a.severity,"
-                " e.evidence_type, e.ref_id, CAST(e.details AS CHAR)"
-                " FROM risk_alerts a JOIN risk_rules r ON r.id = a.rule_id"
-                " LEFT JOIN alert_evidence e ON e.alert_id = a.id"
-            )
-        ).all()
-    return {tuple(r) for r in rows}
 
 
 def _count(engine: Engine, table: str) -> int:
@@ -85,14 +74,14 @@ def test_detect_twice_is_idempotent(clean_db: Engine) -> None:
 def test_sliced_runs_equal_full_run(clean_db: Engine) -> None:
     period = _load_tiny(clean_db)
     run_detection(clean_db, period)
-    full = _alert_contents(clean_db)
+    full = alert_contents(clean_db)
     with clean_db.begin() as c:
         c.execute(text("DELETE FROM alert_evidence"))
         c.execute(text("DELETE FROM risk_alerts"))
     middle = period.start + (period.end - period.start) / 2
     run_detection(clean_db, Period(period.start, middle))
     run_detection(clean_db, Period(middle, period.end))
-    assert _alert_contents(clean_db) == full
+    assert alert_contents(clean_db) == full
 
 
 def test_detect_only_selected_rules(clean_db: Engine) -> None:
@@ -149,3 +138,43 @@ def test_cli_detect_inverted_period_and_unknown_rule(
         assert "erro:" in result.output
         assert "Traceback" not in result.output
         assert not isinstance(result.exception, ValueError)
+
+
+def test_sync_catalog_does_not_lock_in_steady_state(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        sync_catalog(c)
+    holder = clean_db.connect().execution_options(isolation_level="READ COMMITTED")
+    tx = holder.begin()
+    try:
+        sync_catalog(holder)  # transação aberta, sem commit
+        with clean_db.connect() as other:
+            other = other.execution_options(isolation_level="READ COMMITTED")
+            with other.begin():
+                other.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+                assert set(sync_catalog(other)) == CODES  # sem 1205
+            other.execute(text("SET SESSION innodb_lock_wait_timeout = 50"))
+    finally:
+        tx.rollback()
+        holder.close()
+
+
+def test_sync_catalog_still_deactivates_old_versions(clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        c.execute(
+            insert(risk_rules).values(
+                code="high_frequency", version=0, description="antiga", params={}, is_active=1
+            )
+        )
+        sync_catalog(c)
+        active = c.execute(
+            text(
+                "SELECT code, version FROM risk_rules"
+                " WHERE code = 'high_frequency' AND is_active = 1"
+            )
+        ).all()
+    assert {tuple(r) for r in active} == {("high_frequency", 1)}
+
+
+def test_state_rules_are_the_sharing_rules() -> None:
+    assert {"shared_device", "shared_identifier"} == STATE_RULES
+    assert set(RULES) >= STATE_RULES

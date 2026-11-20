@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import Connection, Engine, select, text
 
+from nexus.db.retry import run_transaction
 from nexus.db.schema import risk_rules
 from nexus.risk.catalog import CATALOG, sync_catalog
 from nexus.risk.model import Period, RuleFn
@@ -23,6 +24,10 @@ RULES: Mapping[str, RuleFn] = {
     "shared_device": shared_device,
     "shared_identifier": shared_identifier,
 }
+
+# Regras que olham o estado acumulado até `period.end` e ignoram `period.start`: dividi-las
+# por dia recalcularia todo o histórico a cada fatia.
+STATE_RULES: frozenset[str] = frozenset({"shared_device", "shared_identifier"})
 
 DATA_RANGE = """
 SELECT MIN(created_at), MAX(created_at) FROM transfers
@@ -58,14 +63,15 @@ def run_detection(
     started = time.perf_counter()
     new_alerts: dict[str, int] = {}
     for code in selected:
-        with engine.begin() as conn:
-            rule_ids = sync_catalog(conn)
-            if code not in known:
-                raise ValueError(f"regra sem versão no catálogo: {code}")
-            rule_id = rule_ids[code]
+        if code not in known:
+            raise ValueError(f"regra sem versão no catálogo: {code}")
+
+        def run_rule(conn: Connection, code: str = code) -> int:
+            rule_id = sync_catalog(conn)[code]
             params: dict[str, Any] = conn.execute(
                 select(risk_rules.c.params).where(risk_rules.c.id == rule_id)
             ).scalar_one()
-            hits = RULES[code](conn, params, period)
-            new_alerts[code] = persist_hits(conn, rule_id, hits)
+            return persist_hits(conn, rule_id, RULES[code](conn, params, period))
+
+        new_alerts[code] = run_transaction(engine, run_rule)
     return DetectionReport(new_alerts, time.perf_counter() - started)
