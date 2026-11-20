@@ -28,5 +28,18 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
 
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      NEXUS_DATABASE_URL: mysql+pymysql://nexus:nexus@mysql:3306/nexus
+    command: ["/app/.venv/bin/nexus", "worker"]
+    # SIGTERM: o worker termina o job atual e sai; 30 s antes do SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+
 volumes:
   mysql-data:

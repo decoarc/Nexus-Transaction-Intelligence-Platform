@@ -108,3 +108,29 @@ uv run poe report                        # seed small → detect → docs/result
 Reexecutar não duplica alertas (chave única por regra, versão, conta e dia), e rodar o período em fatias dá o mesmo resultado que rodá-lo inteiro. Os parâmetros de cada regra ficam versionados em `risk_rules`.
 
 O [relatório de precisão e recall](docs/results/precision-recall.md) compara cada regra com os cenários plantados pelo gerador. As regras de compartilhamento ficam em torno de 32–38% de precisão com 100% de recall, porque famílias legítimas também dividem endereço e dispositivo. As regras de transferência chegam a 100%, mas o próprio relatório explica por que esse número diz mais sobre o ruído sintético (no máximo 2 envios por hora fora dos cenários) do que sobre o desempenho em produção.
+
+## Fila de jobs
+
+A detecção também roda em segundo plano, por uma fila na própria tabela `analysis_jobs`, sem Redis nem Celery ([ADR-006](docs/adr/006-fila-em-mysql.md)). Vários workers pegam jobs com `SELECT ... FOR UPDATE SKIP LOCKED`: cada um pula as linhas que outro já travou, então nenhum job é processado por dois workers ao mesmo tempo e nenhum worker fica esperando.
+
+```
+ queued ──claim──► running ──ok──► succeeded
+   ▲                  ├── erro passageiro ──► queued de novo, com espera de 5 s, 10 s, 20 s ... até 300 s
+   │                  ├── 5ª falha ─────────► dead
+   │                  └── erro permanente ──► failed (tipo desconhecido, payload inválido)
+   └── worker morto: job running há mais de 10 min volta para a fila
+```
+
+```bash
+docker compose up -d --build --scale worker=3   # MySQL, API e 3 workers
+uv run nexus jobs enqueue detect                # um job por regra de transferência e dia,
+                                                # um por regra de compartilhamento no período
+uv run nexus jobs status                        # jobs por tipo e status, últimos erros
+uv run nexus jobs enqueue purge-idempotency     # apaga chaves de idempotência vencidas
+uv run nexus worker --until-empty               # um worker local que sai quando a fila esvazia
+```
+
+- O job roda fora da transação que o pegou. Ao terminar, o worker só grava o resultado se o job ainda for dele; se foi recuperado como órfão nesse meio-tempo, o resultado é descartado.
+- `docker compose stop worker` manda SIGTERM: o worker termina o job em andamento e sai sem pegar outro.
+- A entrega é *pelo menos uma vez*, e os jobs são idempotentes: rodar a detecção pela fila, com 3 workers, dá exatamente os mesmos alertas que `nexus detect` sobre o período inteiro (há teste para isso).
+- Os logs do worker saem em JSON com `job_id`, `job_type`, `attempt` e `worker_id`.
