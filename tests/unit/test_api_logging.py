@@ -1,7 +1,7 @@
 import json
 import logging
 
-from nexus.api.logging import JsonFormatter, request_id_var
+from nexus.api.logging import JsonFormatter, job_id_var, request_id_var
 
 
 def _record(msg: str, **extra: object) -> logging.LogRecord:
@@ -31,3 +31,13 @@ def test_json_formatter_includes_request_id_and_extras() -> None:
 def test_json_formatter_without_request_context() -> None:
     data = json.loads(JsonFormatter().format(_record("startup")))
     assert data["request_id"] is None
+
+
+def test_json_formatter_includes_job_id() -> None:
+    token = job_id_var.set(42)
+    try:
+        data = json.loads(JsonFormatter().format(_record("x")))
+    finally:
+        job_id_var.reset(token)
+    assert data["job_id"] == 42
+    assert json.loads(JsonFormatter().format(_record("y")))["job_id"] is None
