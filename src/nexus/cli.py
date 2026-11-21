@@ -35,6 +35,11 @@ class Profile(StrEnum):
     large = "large"
 
 
+class Strategy(StrEnum):
+    executemany = "executemany"
+    load_data = "load-data"
+
+
 @app.callback()
 def main() -> None:
     """Comandos do Nexus."""
@@ -45,13 +50,16 @@ def seed(
     profile: Annotated[Profile, typer.Option(help="Volume de dados")] = Profile.small,
     seed: Annotated[int, typer.Option(help="Seed do gerador")] = 42,
     reset: Annotated[bool, typer.Option(help="Esvazia o banco antes de carregar")] = False,
+    strategy: Annotated[
+        Strategy, typer.Option(help="Como carregar: executemany ou LOAD DATA LOCAL INFILE")
+    ] = Strategy.executemany,
 ) -> None:
     """Gera dados sintéticos com cenários de fraude e carrega no MySQL."""
     settings = get_settings()
-    engine = make_engine(settings.database_url)
+    engine = make_engine(settings.database_url, local_infile=strategy is Strategy.load_data)
     try:
         cfg = config_for(profile.value, seed=seed, pepper=settings.pii_pepper.get_secret_value())
-        report = load_dataset(engine, cfg, reset=reset)
+        report = load_dataset(engine, cfg, reset=reset, strategy=strategy.value)
     except (DatabaseNotEmptyError, ValueError) as exc:
         typer.echo(f"erro: {exc}", err=True)
         raise typer.Exit(1) from exc
