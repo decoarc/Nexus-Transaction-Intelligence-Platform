@@ -139,6 +139,8 @@ QUERIES: tuple[tuple[str, str], ...] = (
         "SELECT * FROM {t} WHERE source_account_id = %(acc)s AND created_at > %(from)s "
         "AND created_at <= %(to)s ORDER BY created_at DESC, id DESC LIMIT 50",
     ),
+    # O acesso real da API. Na particionada a única é (public_id, created_at): sonda cada partição.
+    ("busca_public_id", "SELECT * FROM {t} WHERE public_id = %(pub)s"),
 )
 
 
@@ -265,6 +267,10 @@ def run(ctx: BenchContext) -> str:
                 "acc": acc,
                 "from": last - timedelta(days=7),
                 "to": last,
+                # Determinística: a primeira transferência a partir da metade dos ids.
+                "pub": conn.exec_driver_sql(
+                    f"SELECT public_id FROM transfers WHERE id >= {max_id // 2} ORDER BY id LIMIT 1"
+                ).scalar(),
             }
             queries = _query_section(conn, ctx, params)
             inserts = _insert_section(conn, ctx, max_id)
@@ -289,7 +295,11 @@ def run(ctx: BenchContext) -> str:
         + markdown_table(["Tabela", "tempo (ms)"], build)
         + f"\n\n#### Consultas\n\nMês de referência {ref:%Y-%m}; conta com mais envios "
         f"(id {acc}); janela de 7 dias até {last:%Y-%m-%d %H:%M}. A coluna `partitions` do "
-        f"EXPLAIN tradicional mostra a poda em `{PART}`.\n\n{queries}\n\n"
+        f"EXPLAIN tradicional mostra a poda em `{PART}`. `busca_public_id` procura uma "
+        "transferência fixa (a primeira a partir da metade dos ids). Consultas sem filtro de "
+        "data (`ultimas_50_conta`, `busca_public_id`) leem todas as partições, e a partição não "
+        "ajuda nelas; o ganho aparece nas consultas limitadas ao mês e no descarte de um mês."
+        f"\n\n{queries}\n\n"
         "#### Inserção (executemany em lotes de 5.000, sem aquecimento)\n\n"
         f"{inserts}\n\n#### Descarte do mês mais antigo (sem aquecimento)\n\n{disposal}\n"
     )

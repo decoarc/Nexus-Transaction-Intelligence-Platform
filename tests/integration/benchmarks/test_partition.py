@@ -30,6 +30,7 @@ def test_partition_benchmark_tiny_cleans_up(bench_ctx: BenchContext) -> None:
     md = partition.run(bench_ctx)
     assert "DROP PARTITION" in md and "DELETE" in md and "partitions" in md
     assert "actual time" in md
+    assert "busca_public_id" in md
     assert "public_id" in md and "(id, created_at)" in md
     assert _bench_tables(bench_ctx.engine) == []
     assert _totals(bench_ctx.engine, "transfers") == before
