@@ -44,4 +44,5 @@ def test_write_profile_section_replaces_only_that_profile(tmp_path: Path) -> Non
     text = p.read_text(encoding="utf-8")
     assert text.startswith("# Benchmark — X\n")
     assert "m2" in text and "m1" not in text and "l1" in text
+    assert "<!-- profile:medium -->" in text and "<!-- /profile:medium -->" in text
     assert text.index("profile:medium") < text.index("profile:large")

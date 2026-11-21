@@ -164,6 +164,19 @@ def environment_markdown(env: Mapping[str, str], buffer_pool_note: str) -> str:
     return markdown_table(["Item", "Valor"], rows)
 
 
+_RESIZE_FAILED = 7  # códigos a partir daqui são estados terminais de falha
+
+
+def _status_text(conn: Connection, name: str) -> str:
+    row = conn.execute(text(f"SHOW STATUS LIKE '{name}'")).first()
+    return "" if row is None else str(row[1])
+
+
+def _status_value(conn: Connection, name: str) -> int:
+    value = _status_text(conn, name)
+    return int(value) if value.isdigit() else 0
+
+
 def set_buffer_pool(admin_url: str | None, size_bytes: int = 4 * 1024**3) -> str:
     """Ajusta o buffer pool (precisa de admin) e devolve a nota para o relatório."""
     if admin_url is None:
@@ -173,19 +186,28 @@ def set_buffer_pool(admin_url: str | None, size_bytes: int = 4 * 1024**3) -> str
         with engine.connect() as conn:
             conn.execute(text(f"SET GLOBAL innodb_buffer_pool_size = {int(size_bytes)}"))
             deadline = time.monotonic() + 120
-            while True:
-                row = conn.execute(
-                    text("SHOW STATUS LIKE 'Innodb_buffer_pool_resize_status_code'")
-                ).first()
-                if row is None or int(row[1]) == 0:
+            idle_polls = 0
+            while time.monotonic() < deadline:
+                code = _status_value(conn, "Innodb_buffer_pool_resize_status_code")
+                actual = int(conn.scalar(text("SELECT @@innodb_buffer_pool_size")) or 0)
+                if code >= _RESIZE_FAILED:
                     break
-                if time.monotonic() > deadline:
-                    raise TimeoutError("redimensionamento do buffer pool excedeu 120 s")
+                # O SET GLOBAL pode voltar antes de o redimensionamento começar: código 0 só
+                # vale como "terminou" quando o tamanho bate ou se mantém ocioso por 3 leituras
+                # (o MySQL arredonda o pedido a múltiplos do chunk, então pode nunca bater).
+                idle_polls = idle_polls + 1 if code == 0 else 0
+                if code == 0 and (actual == size_bytes or idle_polls >= 3):
+                    break
                 time.sleep(0.5)
             actual = int(conn.scalar(text("SELECT @@innodb_buffer_pool_size")) or 0)
+            status = _status_text(conn, "Innodb_buffer_pool_resize_status")
     finally:
         engine.dispose()
-    return f"ajustado para {actual} bytes ({actual / 1024**3:.2f} GiB)"
+    if actual == size_bytes:
+        return f"ajustado para {actual} bytes ({actual / 1024**3:.2f} GiB)"
+    return f"pedido {size_bytes} bytes, ficou em {actual} bytes ({actual / 1024**3:.2f} GiB)" + (
+        f"; status do redimensionamento: {status}" if status else ""
+    )
 
 
 # ---------------------------------------------------------------- perfil carregado
@@ -294,7 +316,7 @@ def ensure_profile(ctx: BenchContext, *, reset: bool) -> bool:
 
 def write_profile_section(path: Path, title: str, profile: str, body: str) -> None:
     """Substitui (ou acrescenta) a seção do perfil, entre marcadores."""
-    start, end = f"<!-- profile:{profile}:start -->", f"<!-- profile:{profile}:end -->"
+    start, end = f"<!-- profile:{profile} -->", f"<!-- /profile:{profile} -->"
     block = f"{start}\n{body.rstrip()}\n{end}"
     content = path.read_text(encoding="utf-8") if path.exists() else f"# Benchmark — {title}\n"
     pattern = re.compile(re.escape(start) + r".*?" + re.escape(end), re.DOTALL)
