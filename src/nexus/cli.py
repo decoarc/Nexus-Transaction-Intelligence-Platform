@@ -1,4 +1,5 @@
 import signal
+import sys
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -254,10 +255,17 @@ def bench(
     quick: Annotated[bool, typer.Option(help="Durações curtas (testes)")] = False,
 ) -> None:
     """Roda os benchmarks e grava docs/results/bench-<nome>.md (seção do perfil)."""
+    # O entry point `nexus` não põe o diretório atual em sys.path (só `python -m`/`-c`);
+    # benchmarks/ fica ao lado de src/ e não é instalado, então o adicionamos aqui.
+    cwd = Path.cwd()
+    if (cwd / "benchmarks" / "__init__.py").exists() and str(cwd) not in sys.path:
+        sys.path.insert(0, str(cwd))
     try:
         from benchmarks import runner
         from benchmarks.core import BenchContext
     except ImportError as exc:
+        if exc.name is None or not exc.name.startswith("benchmarks"):
+            raise
         typer.echo(
             "erro: pacote benchmarks/ não encontrado: rode a partir do repositório com uv run",
             err=True,
