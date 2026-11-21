@@ -1,4 +1,5 @@
 import threading
+from collections import Counter
 from collections.abc import Iterator
 
 import pymysql
@@ -6,7 +7,7 @@ import pytest
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import OperationalError
 
-from nexus.db.retry import run_transaction
+from nexus.db.retry import collect_retries, run_transaction
 
 pytestmark = pytest.mark.integration
 
@@ -33,7 +34,8 @@ def _db_error(code: int) -> OperationalError:
     return OperationalError("SELECT 1", {}, pymysql.err.OperationalError(code, "simulado"))
 
 
-def test_retries_real_deadlock_and_succeeds(probe: Engine) -> None:
+def _deadlock_once(probe: Engine) -> tuple[str, int]:
+    """Provoca um deadlock real em que `fn` é a vítima; devolve (resultado, tentativas)."""
     heavy_holds_2 = threading.Event()
     fn_holds_1 = threading.Event()
     heavy_errors: list[BaseException] = []
@@ -69,8 +71,44 @@ def test_retries_real_deadlock_and_succeeds(probe: Engine) -> None:
 
     assert not t.is_alive()
     assert heavy_errors == [], f"a transação pesada não deveria ser a vítima: {heavy_errors}"
-    assert result == "ok"
-    assert len(attempts) == 2
+    return result, len(attempts)
+
+
+def test_retries_real_deadlock_and_succeeds(probe: Engine) -> None:
+    assert _deadlock_once(probe) == ("ok", 2)
+
+
+def test_collect_retries_counts_real_deadlock(probe: Engine) -> None:
+    with collect_retries() as stats:
+        _deadlock_once(probe)
+    assert stats.retries == Counter({1213: 1})
+    assert stats.exhausted == Counter()
+
+
+def test_collect_retries_counts_exhaustion(clean_db: Engine) -> None:
+    def fn(conn: Connection) -> None:
+        raise _db_error(1205)
+
+    with collect_retries() as stats, pytest.raises(OperationalError):
+        run_transaction(clean_db, fn, max_retries=2, base_delay=0)
+    assert stats.retries == Counter({1205: 2})
+    assert stats.exhausted == Counter({1205: 1})
+
+
+def test_collect_retries_ignores_other_errors(clean_db: Engine) -> None:
+    def fn(conn: Connection) -> None:
+        raise _db_error(1062)
+
+    with collect_retries() as stats, pytest.raises(OperationalError):
+        run_transaction(clean_db, fn, base_delay=0)
+    assert stats.retries == Counter() and stats.exhausted == Counter()
+
+
+def test_no_collector_outside_context(probe: Engine) -> None:
+    with collect_retries() as stats:
+        pass
+    _deadlock_once(probe)
+    assert stats.retries == Counter()
 
 
 def test_gives_up_after_max_retries(clean_db: Engine) -> None:

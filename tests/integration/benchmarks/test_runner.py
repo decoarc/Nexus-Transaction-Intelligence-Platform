@@ -47,6 +47,23 @@ def test_run_benchmarks_writes_section_and_marks_dirty(
     assert state.dirty is True
 
 
+def test_run_benchmarks_marks_dirty_even_if_spec_raises(
+    bench_ctx: BenchContext, tmp_path: Path
+) -> None:
+    def boom(ctx: BenchContext) -> str:
+        raise RuntimeError("falhou no meio")
+
+    fake = {"fake": BenchSpec("fake", "Falso", boom, dirties=True)}
+    with pytest.raises(RuntimeError, match="falhou no meio"):
+        run_benchmarks(
+            ["fake"], bench_ctx, output_dir=tmp_path, reset=False, admin_url=None, registry=fake
+        )
+    with bench_ctx.engine.connect() as c:
+        state = read_bench_state(c)
+    assert state is not None
+    assert state.dirty is True
+
+
 def test_run_benchmarks_all_skips_unregistered(bench_ctx: BenchContext, tmp_path: Path) -> None:
     fake = {"index": BenchSpec("index", "Falso", lambda ctx: "x")}
     paths = run_benchmarks(
