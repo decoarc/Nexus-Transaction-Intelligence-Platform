@@ -236,3 +236,58 @@ def worker(
             signal.signal(sig, handler)
         engine.dispose()
     typer.echo(f"{processed} jobs processados")
+
+
+@app.command()
+def bench(
+    name: Annotated[str, typer.Argument(help="Benchmark (load, index, ...) ou all")],
+    profile: Annotated[Profile, typer.Option(help="Volume de dados")] = Profile.medium,
+    seed: Annotated[int, typer.Option(help="Seed do gerador")] = 42,
+    repeat: Annotated[int, typer.Option(help="Repetições medidas", min=1)] = 5,
+    output: Annotated[Path, typer.Option(help="Diretório dos relatórios")] = Path("docs/results"),
+    reset: Annotated[
+        bool, typer.Option(help="Recarrega o perfil mesmo com dados no banco")
+    ] = False,
+    admin_url: Annotated[
+        str | None, typer.Option(help="URL com privilégio de admin, para ajustar o buffer pool")
+    ] = None,
+    quick: Annotated[bool, typer.Option(help="Durações curtas (testes)")] = False,
+) -> None:
+    """Roda os benchmarks e grava docs/results/bench-<nome>.md (seção do perfil)."""
+    try:
+        from benchmarks import runner
+        from benchmarks.core import BenchContext
+    except ImportError as exc:
+        typer.echo(
+            "erro: pacote benchmarks/ não encontrado: rode a partir do repositório com uv run",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+
+    if name != "all" and name not in runner.REGISTRY:
+        known = ", ".join(["all", *runner.REGISTRY]) or "all"
+        typer.echo(f"erro: benchmark desconhecido: {name} (disponíveis: {known})", err=True)
+        raise typer.Exit(1)
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url, local_infile=True, pool_size=40)
+    ctx = BenchContext(
+        engine=engine,
+        profile=profile.value,
+        seed=seed,
+        pepper=settings.pii_pepper.get_secret_value(),
+        repeat=repeat,
+        quick=quick,
+        cache_dir=Path(".bench-cache"),
+    )
+    try:
+        paths = runner.run_benchmarks(
+            [name], ctx, output_dir=output, reset=reset, admin_url=admin_url
+        )
+    except (DatabaseNotEmptyError, ValueError) as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        engine.dispose()
+    for path in paths:
+        typer.echo(f"relatório escrito em {path}")
