@@ -87,41 +87,39 @@ def _individual_inserts(ctx: BenchContext, directory: Path, counts: dict[str, in
     rest = [t.name for t in metadata.sorted_tables if t.name not in ("transfers", "ledger_entries")]
     load_csv_dir(ctx.engine, directory, strategy="load-data", tables=rest)
 
-    sample = 0
-    start = time.perf_counter()
+    n_transfers = n_entries = 0
     with ctx.engine.connect() as conn:
-        done = False
+        t0 = time.perf_counter()
         for batch in iter_csv_batches(directory / "transfers.csv", transfers, 5_000):
-            for row in batch:
-                if sample >= n:
-                    done = True
-                    break
+            for row in batch[: n - n_transfers]:
                 conn.execute(transfers.insert(), row)
                 conn.commit()
-                sample += 1
-            if done:
+                n_transfers += 1
+            if n_transfers >= n:
                 break
-        stop = False
+        t_transfers = time.perf_counter() - t0
+        t1 = time.perf_counter()
         for batch in iter_csv_batches(directory / "ledger_entries.csv", ledger_entries, 5_000):
-            for row in batch:
-                if row["transfer_id"] > n:
-                    stop = True
-                    break
+            wanted = [r for r in batch if r["transfer_id"] <= n]
+            for row in wanted:
                 conn.execute(ledger_entries.insert(), row)
                 conn.commit()
-                sample += 1
-            if stop:
+                n_entries += 1
+            if len(wanted) < len(batch):
                 break
-    elapsed = time.perf_counter() - start
+        t_entries = time.perf_counter() - t1
+    sample = n_transfers + n_entries
     total = counts["transfers"] + counts["ledger_entries"]
-    estimate = elapsed * total / sample
-    cells = timing_cells(measure(lambda: None, repeat=1, warmup=0))  # forma das colunas
-    cells[0] = f"{estimate * 1000:.1f}"
+    estimate_ms = (t_transfers + t_entries) * total / sample * 1000
     return [
         f"inserts individuais (extrapolado de {sample} linhas)",
+        f"{n_transfers / t_transfers:,.0f} (medido na amostra)",
+        f"{n_entries / t_entries:,.0f} (medido na amostra)",
+        f"{estimate_ms:.1f} (extrapolado)",
         "—",
         "—",
-        *cells,
+        "—",
+        "1",
     ]
 
 

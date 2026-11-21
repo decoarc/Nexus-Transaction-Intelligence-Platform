@@ -11,7 +11,14 @@ def _count_transfers(conn: Connection) -> int:
 
 def test_load_benchmark_tiny(bench_ctx: BenchContext) -> None:
     md = load.run(bench_ctx)
-    for label in ("executemany", "LOAD DATA", "unique_checks", "extrapolado de"):
+    for label in (
+        "executemany",
+        "LOAD DATA",
+        "unique_checks",
+        "extrapolado de",
+        "gerado em",
+        "medido na amostra",
+    ):
         assert label in md
     with bench_ctx.engine.connect() as c:
         assert check_ledger(c) == []
