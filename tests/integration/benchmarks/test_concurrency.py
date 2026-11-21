@@ -24,7 +24,7 @@ def test_drive_hot_accounts_counts_every_attempt(bench_ctx: BenchContext) -> Non
             UUID(bytes=b)
             for b in c.execute(
                 text(
-                    "SELECT public_id FROM accounts WHERE kind = 'customer' "
+                    "SELECT public_id FROM accounts WHERE kind = 'customer' AND status = 'active' "
                     "ORDER BY balance_cents DESC, id LIMIT 10"
                 )
             ).scalars()

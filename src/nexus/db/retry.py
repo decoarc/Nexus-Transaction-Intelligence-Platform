@@ -33,13 +33,15 @@ def is_retryable(exc: BaseException) -> bool:
     return mysql_error_code(exc) in RETRYABLE_ERRORS
 
 
-@dataclass
+# eq=False: igualdade por identidade. Coletores aninhados recebem os mesmos eventos e seriam
+# "iguais" por valor, então o remove de um tiraria o outro da lista.
+@dataclass(eq=False)
 class RetryStats:
     """Contagem por código MySQL de repetições e de esgotamentos (erro repetível que subiu)."""
 
     retries: Counter[int] = field(default_factory=Counter)
     exhausted: Counter[int] = field(default_factory=Counter)
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record(self, kind: Literal["retry", "exhausted"], code: int) -> None:
         with self._lock:
@@ -61,7 +63,7 @@ def collect_retries() -> Iterator[RetryStats]:
         yield stats
     finally:
         with _collectors_lock:
-            _collectors.remove(stats)
+            _collectors[:] = [c for c in _collectors if c is not stats]
 
 
 def _record(kind: Literal["retry", "exhausted"], code: int | None) -> None:

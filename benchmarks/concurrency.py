@@ -170,7 +170,7 @@ def _scenarios(engine: Engine) -> list[tuple[str, Pairs]]:
     )
     hot = _accounts(
         engine,
-        "SELECT public_id FROM accounts WHERE kind = 'customer' "
+        "SELECT public_id FROM accounts WHERE kind = 'customer' AND status = 'active' "
         f"ORDER BY balance_cents DESC, id LIMIT {HOT_ACCOUNTS}",
     )
     return [("espalhadas", _pairs(spread)), ("quentes", _pairs(hot))]
@@ -220,7 +220,7 @@ def run(ctx: BenchContext) -> str:
         f"`post_transfer` disparado de N threads por {seconds:g} s em cada rodada, valores de 1 a "
         "500 centavos. **Espalhadas:** pares aleatórios entre contas `customer` ativas com saldo "
         f"≥ {minimum} centavos. **Quentes:** pares entre as {HOT_ACCOUNTS} contas "
-        "`customer` de maior saldo.\n\n"
+        "`customer` ativas de maior saldo.\n\n"
         "transferências/s = (posted + rejected) / tempo de parede. Retries por 100 tentativas "
         "(posted + rejected + esgotadas), por código MySQL: 1213 = deadlock, 1205 = lock wait "
         "timeout. Esgotadas = erro repetível que sobrou depois dos retries (o 503 da API).\n\n"
