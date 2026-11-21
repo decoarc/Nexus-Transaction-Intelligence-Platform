@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from benchmarks import load
 from benchmarks.core import (
     BenchContext,
     ensure_profile,
@@ -27,7 +28,9 @@ class BenchSpec:
 
 
 # As tarefas seguintes registram aqui cada benchmark.
-REGISTRY: dict[str, BenchSpec] = {}
+REGISTRY: dict[str, BenchSpec] = {
+    "load": BenchSpec("load", "carga em massa", load.run, needs_profile=False),
+}
 
 
 def run_benchmarks(
