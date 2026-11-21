@@ -31,10 +31,15 @@ def _digest(engine: Engine) -> dict[str, tuple[int, int]]:
     out: dict[str, tuple[int, int]] = {}
     with engine.connect() as c:
         for table in metadata.sorted_tables:
+            # CONCAT_WS pula NULLs sem deixar separador: cada coluna vira texto não nulo.
             parts = [
-                f"HEX(`{col.name}`)"
-                if type(col.type).__name__ in ("BINARY", "VARBINARY")
-                else f"`{col.name}`"
+                "COALESCE("
+                + (
+                    f"HEX(`{col.name}`)"
+                    if type(col.type).__name__ in ("BINARY", "VARBINARY")
+                    else f"`{col.name}`"
+                )
+                + ", '<NULL>')"
                 for col in table.columns
                 if col.name != "updated_at"
             ]
@@ -138,3 +143,26 @@ def test_cli_seed_load_data(
         get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert "ledger consistente" in result.output
+
+
+def test_digest_detects_a_value_turned_null(clean_db: Engine) -> None:
+    load_dataset(clean_db, config_for("tiny", seed=7, pepper=P), reset=True)
+    before = _digest(clean_db)
+    check = "ALTER TABLE accounts ALTER CHECK ck_accounts_customer_owner"
+    with clean_db.begin() as c:
+        account_id, owner = c.execute(
+            text("SELECT id, customer_id FROM accounts WHERE customer_id IS NOT NULL LIMIT 1")
+        ).one()
+        c.execute(text(f"{check} NOT ENFORCED"))
+        c.execute(text("UPDATE accounts SET customer_id = NULL WHERE id = :i"), {"i": account_id})
+    try:
+        changed = _digest(clean_db)
+    finally:
+        with clean_db.begin() as c:
+            c.execute(
+                text("UPDATE accounts SET customer_id = :o WHERE id = :i"),
+                {"o": owner, "i": account_id},
+            )
+            c.execute(text(f"{check} ENFORCED"))
+    assert changed != before
+    assert _digest(clean_db) == before

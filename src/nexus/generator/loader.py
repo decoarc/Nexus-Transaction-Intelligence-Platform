@@ -19,7 +19,7 @@ from nexus.db import schema
 from nexus.db.schema import metadata
 from nexus.generator.config import GeneratorConfig
 from nexus.generator.csvio import encode_value, iter_csv_batches, load_data_sql, write_csv
-from nexus.generator.dataset import build_dataset, iter_transfer_batches
+from nexus.generator.dataset import Dataset, build_dataset, iter_transfer_batches
 
 UPDATE_BALANCES = """
 UPDATE accounts a
@@ -83,9 +83,14 @@ def _prepare(engine: Engine, reset: bool) -> None:
             )
 
 
-def dump_dataset_csv(cfg: GeneratorConfig, directory: Path) -> dict[str, int]:
-    """Grava um CSV por tabela em `directory`; transfers e ledger_entries saem em fluxo."""
-    ds = build_dataset(cfg)
+def dump_dataset_csv(
+    cfg: GeneratorConfig, directory: Path, *, dataset: Dataset | None = None
+) -> dict[str, int]:
+    """Grava um CSV por tabela em `directory`; transfers e ledger_entries saem em fluxo.
+
+    `dataset` evita gerar de novo quando quem chama já construiu o Dataset de `cfg`.
+    """
+    ds = dataset if dataset is not None else build_dataset(cfg)
     counts: dict[str, int] = {}
     for name, rows in ds.rows().items():
         columns = [f.name for f in fields(rows[0])] if rows else []
@@ -195,7 +200,7 @@ def load_dataset(
 
     if strategy == "load-data":
         with tempfile.TemporaryDirectory(prefix="nexus-seed-") as tmp:
-            dump_dataset_csv(cfg, Path(tmp))
+            dump_dataset_csv(cfg, Path(tmp), dataset=ds)
             report = load_csv_dir(engine, Path(tmp), strategy=strategy, batch_size=batch_size)
         report.seconds = time.perf_counter() - started
         return report
