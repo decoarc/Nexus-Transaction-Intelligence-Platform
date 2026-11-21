@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from benchmarks import concurrency, index, load, pagination
+from benchmarks import concurrency, index, load, pagination, partition
 from benchmarks.core import (
     BenchContext,
     ensure_profile,
@@ -32,6 +32,11 @@ REGISTRY: dict[str, BenchSpec] = {
     "load": BenchSpec("load", "carga em massa", load.run, needs_profile=False),
     "index": BenchSpec("index", "índices", index.run),
     "pagination": BenchSpec("pagination", "keyset × OFFSET", pagination.run),  # noqa: RUF001
+    "partition": BenchSpec(
+        "partition",
+        "particionamento × foreign keys",  # noqa: RUF001
+        partition.run,
+    ),
     "concurrency": BenchSpec("concurrency", "concorrência", concurrency.run, dirties=True),
 }
 
