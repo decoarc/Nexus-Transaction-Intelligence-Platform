@@ -41,6 +41,11 @@ REGISTRY: dict[str, BenchSpec] = {
 }
 
 
+def _environment(ctx: BenchContext) -> dict[str, str]:
+    with ctx.engine.connect() as conn:
+        return environment(conn)
+
+
 def run_benchmarks(
     names: Sequence[str],
     ctx: BenchContext,
@@ -63,12 +68,16 @@ def run_benchmarks(
         if spec.needs_profile:
             ensure_profile(ctx, reset=reset and first)
             first = False
-        with ctx.engine.connect() as conn:
-            env = environment(conn)
         if spec.dirties:
             # Antes de rodar: se o benchmark cair no meio, o estado já fica sujo.
             mark_dirty(ctx.engine)
-        body = f"## Perfil {ctx.profile}\n\n{environment_markdown(env, note)}\n\n{spec.run(ctx)}"
+        # Com o perfil, o cabeçalho descreve os dados sobre os quais o benchmark mede (antes de
+        # rodar: os que sujam o banco não podem inflar as contagens). Sem perfil (a carga), o
+        # banco de antes é resto de outra execução; vale o que o benchmark deixou carregado.
+        env = _environment(ctx) if spec.needs_profile else None
+        result = spec.run(ctx)
+        env = env or _environment(ctx)
+        body = f"## Perfil {ctx.profile}\n\n{environment_markdown(env, note)}\n\n{result}"
         path = output_dir / f"bench-{spec.name}.md"
         write_profile_section(path, spec.title, ctx.profile, body)
         written.append(path)

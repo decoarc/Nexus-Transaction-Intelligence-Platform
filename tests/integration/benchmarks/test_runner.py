@@ -64,6 +64,25 @@ def test_run_benchmarks_marks_dirty_even_if_spec_raises(
     assert state.dirty is True
 
 
+def test_run_benchmarks_header_after_run_when_spec_loads_its_own_data(
+    bench_ctx: BenchContext, tmp_path: Path
+) -> None:
+    """Um benchmark sem perfil (o de carga) deixa o banco carregado: o cabeçalho é lido depois."""
+
+    def wipe(ctx: BenchContext) -> str:
+        with ctx.engine.begin() as c:
+            c.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            c.execute(text("DELETE FROM ledger_entries"))
+            c.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        return "corpo"
+
+    fake = {"fake": BenchSpec("fake", "Falso", wipe, needs_profile=False)}
+    [path] = run_benchmarks(
+        ["fake"], bench_ctx, output_dir=tmp_path, reset=False, admin_url=None, registry=fake
+    )
+    assert "| ledger_entries | 0 |" in path.read_text(encoding="utf-8")
+
+
 def test_run_benchmarks_all_skips_unregistered(bench_ctx: BenchContext, tmp_path: Path) -> None:
     fake = {"index": BenchSpec("index", "Falso", lambda ctx: "x")}
     paths = run_benchmarks(
