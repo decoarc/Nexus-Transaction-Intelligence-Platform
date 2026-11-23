@@ -21,9 +21,9 @@ Só atualizar `accounts.balance` não deixa trilha auditável nem permite provar
 ## Consequências
 - Os invariantes ficam verificáveis por SQL e testáveis por propriedade.
 - O saldo materializado exige travar as contas na transferência (Fase 2, `SELECT ... FOR UPDATE`).
-- **Custo medido das travas** ([`bench-concurrency.md`](../results/bench-concurrency.md), perfil `medium`):
-  - Com contas espalhadas, a vazão sobe de 50 transferências/s (1 thread) para ~229/s (16 threads) e para de crescer a partir daí.
-  - Com as 10 contas de maior saldo disputadas, satura em ~147/s, e o p95 da latência chega a 478 ms com 32 threads.
+- **Custo medido das travas** ([`bench-concurrency.md`](../results/bench-concurrency.md), perfis `medium` e `large`, 1M e 10M de transferências):
+  - Com contas espalhadas, a vazão sobe de ~50 transferências/s (1 thread) para ~229/s em 1M e ~215/s em 10M (16 threads), e para de crescer a partir daí.
+  - Com as 10 contas de maior saldo disputadas, satura em ~147–149/s, e o p95 da latência chega a 478 ms em 1M e 515 ms em 10M com 32 threads.
   - Em nenhum cenário houve deadlock nem lock wait timeout (0 retries por 100 tentativas), o que é coerente com a trava em ordem crescente de id.
   - O benchmark não compara com `REPEATABLE READ`. O argumento sobre *gap locks* acima continua qualitativo.
 - Um estorno é uma nova transferência no sentido inverso, nunca a edição da original.
