@@ -4,6 +4,37 @@
 
 Plataforma de inteligência transacional com Python e MySQL, com BigQuery Graph como camada analítica opcional. Veja a [spec](spec.md).
 
+O que o projeto demonstra:
+
+- **Núcleo transacional correto sob concorrência:** ledger de partidas dobradas, travas `FOR UPDATE` em ordem, retry de deadlock e idempotência atômica, provados por testes contra MySQL real (concorrência, Hypothesis).
+- **Detecção de risco em SQL:** window functions, CTE recursiva e self-joins, com precisão e recall medidos contra cenários plantados.
+- **Fila de jobs no próprio MySQL** com `SKIP LOCKED`, backoff, recuperação de órfãos e encerramento gracioso.
+- **Toda afirmação de desempenho com número:** benchmarks versionados de índices, paginação, carga em massa, concorrência e particionamento, com `EXPLAIN ANALYZE`.
+- **Decisões registradas em ADRs,** inclusive onde o número contrariou a intuição (manter FKs em vez de particionar).
+
+## Arquitetura
+
+```
+Gerador de dados sintéticos (Python) ──► ground truth (cenários marcados)
+               │
+               ▼
+        MySQL 8.4 (fonte da verdade)
+   ledger · idempotência · alertas · jobs
+               │
+     ┌─────────┼──────────────┐
+     ▼         ▼              ▼
+  FastAPI   Job Worker     Regras de risco
+  (API)     (SKIP LOCKED)  (SQL + Python)
+               │
+               ▼  [opcional, fases 5–7]
+     Export Parquet ──► BigQuery ──► Property Graph + GQL
+               │
+               ▼
+     Dashboard mínimo (alertas + grafo da conta)
+```
+
+O MySQL é a única fonte da verdade. O BigQuery é derivado e pode ser reconstruído ([ADR-001](docs/adr/001-mysql-fonte-da-verdade.md)), e `docker compose up` sobe o núcleo inteiro sem credenciais de nuvem.
+
 ## Pré-requisitos
 
 - Docker (Docker Desktop no Windows)
@@ -20,15 +51,23 @@ uv run poe seed               # gera e carrega o perfil "small"
 uv run poe check              # lint, formatação, tipos e testes
 ```
 
+Para volumes maiores, carregue por `LOAD DATA LOCAL INFILE`, que é ~2x mais rápido que inserts em lotes ([benchmark](docs/results/bench-load.md)):
+
+```bash
+uv run nexus seed --profile medium --strategy load-data --reset   # ~1M de transferências
+```
+
 ## Dados sintéticos
 
 `nexus seed --profile {tiny,small,medium,large} --seed 42 [--reset]` gera clientes, contas, dispositivos e transferências de forma determinística (a mesma seed gera sempre os mesmos dados) e planta cenários suspeitos registrados em `ground_truth_cases`: anéis de transferência, smurfing, rajadas, dispositivo compartilhado e telefone compartilhado. Ao final, o comando confere os invariantes do ledger.
 
-| Perfil | Clientes | Dias | Transferências | Carga (base, inserts em lotes) |
-| ------ | -------- | ---- | -------------- | ------------------------------ |
-| small  | 2 000    | 30   | ~12,7 mil      | ~3 s                           |
+| Perfil | Clientes | Dias | Transferências | Carga |
+| ------ | -------- | ---- | -------------- | ----- |
+| small  | 2 000    | 30   | ~12,7 mil      | ~3 s (inserts em lotes) |
+| medium | 50 000   | 90   | ~1,06M         | 49 s por `LOAD DATA`, 99 s em lotes (só a carga, sem a geração) |
+| large  | 300 000  | 180  | ~10,4M         | 13 min por `LOAD DATA`, 20 min em lotes (só a carga) |
 
-A comparação de estratégias de carga (`executemany` × `LOAD DATA`) fica para os benchmarks da Fase 4.
+`--strategy load-data` gera o dataset em CSV e o carrega por `LOAD DATA LOCAL INFILE`, com o mesmo resultado do `executemany` (há teste comparando os dois).
 
 ## API de transferências
 
@@ -134,3 +173,42 @@ uv run nexus worker --until-empty               # um worker local que sai quando
 - `docker compose stop worker` manda SIGTERM: o worker termina o job em andamento e sai sem pegar outro.
 - A entrega é *pelo menos uma vez*, e os jobs são idempotentes: rodar a detecção pela fila, com 3 workers, dá exatamente os mesmos alertas que `nexus detect` sobre o período inteiro (há teste para isso).
 - Os logs do worker saem em JSON com `job_id`, `job_type`, `attempt` e `worker_id`.
+
+## Benchmarks
+
+Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4 GiB: `medium` (1,06M de transferências) e `large` (10,4M). O [resumo](docs/results/benchmarks.md) traz a pergunta de cada benchmark e o comando para reproduzir, e cada relatório traz o ambiente, todas as repetições e os `EXPLAIN ANALYZE`.
+
+| Benchmark | 1M de transferências | 10M de transferências |
+| --- | --- | --- |
+| [Índices](docs/results/bench-index.md) | Extrato e transferências da conta: ~1 ms com índice, 135–270 ms sem (150–250x). | Com índice, continua ~1–2 ms. Sem índice, 0,7–2,7 s (800–1 650x). |
+| [Índices que não ajudam](docs/results/bench-index.md) | Em duas consultas das regras de risco, o índice não entra no plano (1,0–1,1x). | Mesmo resultado. A regra de dispositivo compartilhado vai de 0,4 s a 4,3 s, porque varre todas as contas. |
+| [Keyset × OFFSET](docs/results/bench-pagination.md) | Na profundidade 1.000.000: keyset 2,4 ms, OFFSET 121 ms (50x). | Na profundidade 5.000.000: keyset 1,2 ms, OFFSET 461 ms (399x). |
+| [Carga em massa](docs/results/bench-load.md) | `LOAD DATA` 49 s, `executemany` em lotes 99 s, inserts individuais ~6 h (extrapolado). | `LOAD DATA` 13 min, `executemany` 20 min, inserts individuais ~74 h (extrapolado). |
+| [Concorrência](docs/results/bench-concurrency.md) | Satura em ~229 transferências/s (16 threads) e ~147/s em contas quentes. Zero deadlocks. | ~215/s e ~149/s. Zero deadlocks, ledger sem violações. |
+| [Particionamento × FKs](docs/results/bench-partition.md) | A partição vence na soma de um mês (2,3x) e no descarte (28 ms contra 8 s). No caminho transacional, empata. | Soma de um mês 4,6x mais rápida, descarte em 31 ms contra 67 s. No caminho transacional, empata. As FKs ficam ([ADR-005](docs/adr/005-particionamento-x-foreign-keys.md)). |
+
+```bash
+uv run nexus bench all --profile medium --reset --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
+uv run nexus bench index --profile medium        # um benchmark só
+```
+
+## Decisões (ADRs)
+
+| ADR | Decisão |
+| --- | --- |
+| [001](docs/adr/001-mysql-fonte-da-verdade.md) | MySQL como fonte da verdade; BigQuery derivado e opcional |
+| [002](docs/adr/002-dinheiro-em-centavos.md) | Dinheiro em centavos (`BIGINT`) |
+| [003](docs/adr/003-ledger-partidas-dobradas.md) | Ledger de partidas dobradas, saldo materializado, `READ COMMITTED` e travas em ordem |
+| [004](docs/adr/004-idempotencia.md) | Idempotência em tabela dedicada, com hash do request |
+| [005](docs/adr/005-particionamento-x-foreign-keys.md) | Manter as foreign keys em vez de particionar por data |
+| [006](docs/adr/006-fila-em-mysql.md) | Fila em MySQL com `SKIP LOCKED` em vez de Celery/Redis |
+| [008](docs/adr/008-acesso-sincrono.md) | SQLAlchemy síncrono |
+| [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 com pepper para os dados pessoais de vínculo |
+
+O ADR-007 (sincronização incremental com o BigQuery) é da Fase 5.
+
+## Próximas fases (opcionais)
+
+- **Fase 5:** pipeline incremental para o BigQuery (export Parquet, staging e `MERGE` idempotente, marca d'água com margem de atraso).
+- **Fase 6:** Property Graph no BigQuery, consultas GQL e o benchmark 5 (CTE recursiva × GQL na detecção de ciclos).
+- **Fase 7:** dashboard mínimo (alertas, evidências e grafo da conta) e um GIF de demonstração.

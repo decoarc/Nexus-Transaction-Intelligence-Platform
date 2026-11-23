@@ -19,4 +19,4 @@ O modelo assíncrono passaria a valer a pena se o caminho da requisição inclu�
 
 ## Consequências
 - Rotas nunca usam `async def` com chamadas bloqueantes (bloquearia o event loop inteiro).
-- O tamanho do pool de conexões e o número de workers são os parâmetros de capacidade; a vazão será medida no benchmark 4 (Fase 4).
+- O tamanho do pool de conexões e o número de workers são os parâmetros de capacidade; a vazão foi medida no benchmark 4 ([`bench-concurrency.md`](../results/bench-concurrency.md)). Chamando `post_transfer` direto de N threads, sem HTTP, ela para de crescer a partir de 16 threads: ~229 transferências/s com contas espalhadas e ~147/s com contas quentes, em 1M de transferências, e ~215/s e ~149/s em 10M. A partir daí, mais threads só aumentam a latência, o que é coerente com o banco e as travas ditando o ritmo.

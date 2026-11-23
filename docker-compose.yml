@@ -1,6 +1,9 @@
 services:
   mysql:
     image: mysql:8.4
+    # No Windows o conf.d montado fica world-writable e o MySQL ignora o .cnf; a flag garante
+    # o local_infile (usado por `nexus seed --strategy load-data`) mesmo assim.
+    command: ["--local-infile=1"]
     environment:
       MYSQL_DATABASE: nexus
       MYSQL_USER: nexus

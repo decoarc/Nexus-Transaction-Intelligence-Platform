@@ -11,10 +11,17 @@ config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
+
+def include_name(name: str | None, type_: str, parent_names: dict[str, str | None]) -> bool:
+    """Tabelas `bench_*` são dos benchmarks, não do schema versionado."""
+    return not (type_ == "table" and name is not None and name.startswith("bench_"))
+
+
 COMPARE: dict[str, Any] = {
     "target_metadata": metadata,
     "compare_type": True,
     "compare_server_default": True,
+    "include_name": include_name,
 }
 
 

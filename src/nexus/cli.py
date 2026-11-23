@@ -1,4 +1,5 @@
 import signal
+import sys
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -35,6 +36,11 @@ class Profile(StrEnum):
     large = "large"
 
 
+class Strategy(StrEnum):
+    executemany = "executemany"
+    load_data = "load-data"
+
+
 @app.callback()
 def main() -> None:
     """Comandos do Nexus."""
@@ -45,13 +51,16 @@ def seed(
     profile: Annotated[Profile, typer.Option(help="Volume de dados")] = Profile.small,
     seed: Annotated[int, typer.Option(help="Seed do gerador")] = 42,
     reset: Annotated[bool, typer.Option(help="Esvazia o banco antes de carregar")] = False,
+    strategy: Annotated[
+        Strategy, typer.Option(help="Como carregar: executemany ou LOAD DATA LOCAL INFILE")
+    ] = Strategy.executemany,
 ) -> None:
     """Gera dados sintéticos com cenários de fraude e carrega no MySQL."""
     settings = get_settings()
-    engine = make_engine(settings.database_url)
+    engine = make_engine(settings.database_url, local_infile=strategy is Strategy.load_data)
     try:
         cfg = config_for(profile.value, seed=seed, pepper=settings.pii_pepper.get_secret_value())
-        report = load_dataset(engine, cfg, reset=reset)
+        report = load_dataset(engine, cfg, reset=reset, strategy=strategy.value)
     except (DatabaseNotEmptyError, ValueError) as exc:
         typer.echo(f"erro: {exc}", err=True)
         raise typer.Exit(1) from exc
@@ -228,3 +237,65 @@ def worker(
             signal.signal(sig, handler)
         engine.dispose()
     typer.echo(f"{processed} jobs processados")
+
+
+@app.command()
+def bench(
+    name: Annotated[str, typer.Argument(help="Benchmark (load, index, ...) ou all")],
+    profile: Annotated[Profile, typer.Option(help="Volume de dados")] = Profile.medium,
+    seed: Annotated[int, typer.Option(help="Seed do gerador")] = 42,
+    repeat: Annotated[int, typer.Option(help="Repetições medidas", min=1)] = 5,
+    output: Annotated[Path, typer.Option(help="Diretório dos relatórios")] = Path("docs/results"),
+    reset: Annotated[
+        bool, typer.Option(help="Recarrega o perfil mesmo com dados no banco")
+    ] = False,
+    admin_url: Annotated[
+        str | None, typer.Option(help="URL com privilégio de admin, para ajustar o buffer pool")
+    ] = None,
+    quick: Annotated[bool, typer.Option(help="Durações curtas (testes)")] = False,
+) -> None:
+    """Roda os benchmarks e grava docs/results/bench-<nome>.md (seção do perfil)."""
+    # O entry point `nexus` não põe o diretório atual em sys.path (só `python -m`/`-c`);
+    # benchmarks/ fica ao lado de src/ e não é instalado, então o adicionamos aqui.
+    cwd = Path.cwd()
+    if (cwd / "benchmarks" / "__init__.py").exists() and str(cwd) not in sys.path:
+        sys.path.insert(0, str(cwd))
+    try:
+        from benchmarks import runner
+        from benchmarks.core import BenchContext
+    except ImportError as exc:
+        if exc.name is None or not exc.name.startswith("benchmarks"):
+            raise
+        typer.echo(
+            "erro: pacote benchmarks/ não encontrado: rode a partir do repositório com uv run",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+
+    if name != "all" and name not in runner.REGISTRY:
+        known = ", ".join(["all", *runner.REGISTRY]) or "all"
+        typer.echo(f"erro: benchmark desconhecido: {name} (disponíveis: {known})", err=True)
+        raise typer.Exit(1)
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url, local_infile=True, pool_size=40)
+    ctx = BenchContext(
+        engine=engine,
+        profile=profile.value,
+        seed=seed,
+        pepper=settings.pii_pepper.get_secret_value(),
+        repeat=repeat,
+        quick=quick,
+        cache_dir=Path(".bench-cache"),
+    )
+    try:
+        paths = runner.run_benchmarks(
+            [name], ctx, output_dir=output, reset=reset, admin_url=admin_url
+        )
+    except (DatabaseNotEmptyError, ValueError) as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        engine.dispose()
+    for path in paths:
+        typer.echo(f"relatório escrito em {path}")

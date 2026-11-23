@@ -23,6 +23,9 @@ def mysql_url() -> Iterator[str]:
     container = MySqlContainer(
         MYSQL_IMAGE, username="nexus", password="nexus", dbname="nexus"
     ).with_volume_mapping(str(ROOT / "docker" / "mysql" / "conf.d"), "/etc/mysql/conf.d", "ro")
+    # Em hosts Windows o bind mount fica world-writable e o MySQL ignora o .cnf; a flag garante
+    # o local_infile mesmo assim.
+    container.with_command("--local-infile=1")
     with container:
         host = container.get_container_host_ip()
         port = container.get_exposed_port(3306)

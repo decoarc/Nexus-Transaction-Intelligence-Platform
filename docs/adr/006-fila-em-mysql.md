@@ -17,9 +17,9 @@ A detecção de risco e a limpeza das chaves de idempotência precisam rodar em 
 
 ## Consequências
 - Nenhuma infraestrutura nova: a fila vive nos mesmos backups e na mesma transação do resto dos dados, e enfileirar pode ser atômico com outras escritas.
-- **Polling.** Com a fila vazia, cada worker consulta a tabela a cada segundo. Isso é barato com o índice, mas não é instantâneo como um broker com push.
+- **Polling.** Com a fila vazia, cada worker consulta a tabela a cada segundo. A consulta usa o índice `(status, run_after, id)`, mas o custo do polling **não foi medido** (os benchmarks da Fase 4 não cobrem a fila). Também não é instantâneo como um broker com push.
 - **Sem heartbeat.** O `lock_timeout` precisa ser maior que o job mais longo. Os jobs de detecção (uma regra num dia) levam frações de segundo; um job longo exigiria renovar `locked_at` periodicamente.
-- **Vazão.** Cada claim é uma transação e trava uma linha. Isso é suficiente para milhares de jobs por minuto, não para filas de mensagens de alto volume.
+- **Vazão.** Cada claim é uma transação e trava uma linha. Os benchmarks não medem a vazão da fila, então a estimativa de "milhares de jobs por minuto" é uma ordem de grandeza, não um número medido. A referência mais próxima são as transações curtas com trava de linha da API, que chegam a ~229/s com 16 threads ([`bench-concurrency.md`](../results/bench-concurrency.md)). Para filas de mensagens de alto volume, isso não basta.
 - Jobs `succeeded` se acumulam; uma limpeza deles fica para depois.
 
 ## Alternativas consideradas
