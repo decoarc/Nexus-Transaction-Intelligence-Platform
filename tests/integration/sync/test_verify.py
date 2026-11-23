@@ -114,7 +114,33 @@ def test_verify_detects_stale_update(clean_db: Engine, synced: InMemoryWarehouse
     assert result.mysql.count == result.warehouse.count
     assert result.mysql.key_sum == result.warehouse.key_sum
     assert result.mysql.money_sum == result.warehouse.money_sum
-    assert result.mysql.updated_sum != result.warehouse.updated_sum
+    assert result.mysql.content_sum != result.warehouse.content_sum
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("ledger_entries", "account_id"),
+        ("devices", "created_at"),
+        ("customer_identifiers", "customer_id"),
+        ("transfers", "source_account_id"),
+    ],
+)
+def test_verify_detects_append_content_change(
+    clean_db: Engine, synced: InMemoryWarehouse, table: str, column: str
+) -> None:
+    """Cenário do re-seed: mesma chave e mesma contagem, conteúdo de outro dataset."""
+    row = synced.rows[table][min(synced.rows[table])]
+    if column == "created_at":
+        row[column] = row[column] + timedelta(seconds=1)
+    else:
+        row[column] = row[column] + 1
+    result = verify_table(clean_db, synced, get_table(table))
+    assert result.ok is False
+    assert result.mysql.count == result.warehouse.count
+    assert result.mysql.key_sum == result.warehouse.key_sum
+    assert result.mysql.money_sum == result.warehouse.money_sum
+    assert result.mysql.content_sum != result.warehouse.content_sum
 
 
 def test_verify_append_ignores_rows_past_watermark(

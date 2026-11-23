@@ -14,7 +14,8 @@ from nexus.generator.config import config_for
 from nexus.generator.loader import load_dataset
 from nexus.sync.bigquery import BigQueryWarehouse
 from nexus.sync.catalog import TABLES, get_table
-from nexus.sync.pipeline import sync_table
+from nexus.sync.pipeline import SyncTargetNotEmptyError, sync_table
+from nexus.sync.state import clear_state
 from nexus.sync.verify import verify_table
 from nexus.transfers.models import TransferRequest
 from nexus.transfers.service import post_transfer
@@ -65,6 +66,30 @@ def test_bq_end_to_end_tiny(clean_db: Engine, synced: BigQueryWarehouse) -> None
         result = verify_table(clean_db, synced, spec)
         assert result.ok, (name, result)
         assert result.mysql.count > 0 or name == "risk_alerts", name
+    # Cenário do re-seed: mesma chave e mesma contagem, outra conta. O termo de conteúdo pega.
+    job = synced.client.query(
+        f"UPDATE `{synced.dataset}.ledger_entries` SET account_id = account_id + 1 "
+        f"WHERE id = (SELECT MIN(id) FROM `{synced.dataset}.ledger_entries`)",
+        job_config=bigquery.QueryJobConfig(maximum_bytes_billed=_SETTINGS.bq_max_bytes_billed),
+    )
+    job.result()
+    changed = verify_table(clean_db, synced, get_table("ledger_entries"))
+    assert changed.ok is False
+    assert changed.mysql.count == changed.warehouse.count
+    assert changed.mysql.content_sum != changed.warehouse.content_sum
+
+
+def test_bq_guard_and_recreate(clean_db: Engine, synced: BigQueryWarehouse) -> None:
+    spec = get_table("devices")
+    assert synced.is_empty(spec) is False
+    with clean_db.begin() as c:
+        clear_state(c, [spec.name])  # o que `nexus seed --reset` faz com a marca
+    with pytest.raises(SyncTargetNotEmptyError):
+        sync_table(clean_db, synced, spec, **QUIET)
+    synced.recreate_tables([spec])
+    assert synced.is_empty(spec) is True
+    assert sync_table(clean_db, synced, spec, **QUIET).rows > 0
+    assert verify_table(clean_db, synced, spec).ok
 
 
 def test_bq_rerun_no_duplicates(clean_db: Engine, synced: BigQueryWarehouse) -> None:

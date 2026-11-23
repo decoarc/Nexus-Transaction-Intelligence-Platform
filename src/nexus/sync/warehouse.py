@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from nexus.sync.catalog import Kind, SyncTable
+from nexus.db.schema import metadata
+from nexus.sync.catalog import Kind, SyncTable, bq_type
 from nexus.sync.state import Watermark
 
 
@@ -23,11 +24,19 @@ class Checksum:
     count: int
     key_sum: int  # soma de cada coluna da chave, somadas
     money_sum: int  # soma das colunas de `money` (0 se não houver)
-    updated_sum: int  # soma de updated_at em microssegundos desde a época (0 nas append-only)
+    content_sum: int  # soma das colunas de `content` (datas em microssegundos desde a época)
 
 
 class Warehouse(Protocol):
     def ensure_tables(self, specs: Sequence[SyncTable]) -> None: ...
+
+    def recreate_tables(self, specs: Sequence[SyncTable]) -> None:
+        """Apaga as tabelas de destino (se existirem) e as cria vazias."""
+        ...
+
+    def is_empty(self, spec: SyncTable) -> bool:
+        """A tabela de destino não tem linha (ou não existe)."""
+        ...
 
     def load_staging(self, spec: SyncTable, run_id: str, files: Sequence[Path]) -> str:
         """Carrega os Parquet numa staging e devolve o nome dela."""
@@ -99,15 +108,19 @@ def _total(columns: Sequence[str]) -> str:
     return " + ".join(f"IFNULL({c}, 0)" for c in columns)
 
 
+def _content(spec: SyncTable) -> list[str]:
+    """Colunas de `content` como inteiros: TIMESTAMP vira microssegundos desde a época."""
+    table = metadata.tables[spec.name]
+    return [f"UNIX_MICROS({c})" if bq_type(table.c[c]) == "TIMESTAMP" else c for c in spec.content]
+
+
 def checksum_sql(spec: SyncTable, dataset: str, upto: Watermark | None) -> str:
     key_sum = _sum(_total(spec.key))
     money_sum = _sum(_total(spec.money)) if spec.money else "CAST(0 AS BIGNUMERIC)"
-    updated_sum = (
-        _sum("UNIX_MICROS(updated_at)") if spec.kind is Kind.MUTABLE else "CAST(0 AS BIGNUMERIC)"
-    )
+    content_sum = _sum(_total(_content(spec)))
     sql = (
         f"SELECT COUNT(*) AS n, {key_sum} AS key_sum, {money_sum} AS money_sum, "
-        f"{updated_sum} AS updated_sum\n"
+        f"{content_sum} AS content_sum\n"
         f"FROM `{dataset}.{spec.name}`"
     )
     if upto is not None:

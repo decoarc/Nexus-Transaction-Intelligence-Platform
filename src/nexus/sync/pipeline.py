@@ -18,7 +18,14 @@ from sqlalchemy import Connection, Engine, literal, select, text, tuple_
 from nexus.db.schema import metadata
 from nexus.sync.catalog import Kind, SyncTable
 from nexus.sync.extract import Batch, extract
-from nexus.sync.state import Snapshot, SyncState, Watermark, read_state, write_state
+from nexus.sync.state import (
+    Snapshot,
+    SyncState,
+    Watermark,
+    claim_state,
+    read_state,
+    write_state,
+)
 from nexus.sync.warehouse import MergeStats, Warehouse
 
 log = logging.getLogger("nexus.sync")
@@ -30,6 +37,15 @@ class SyncBusyError(Exception):
 
 class UnsafeLagError(ValueError):
     """Margem zero só vale com o banco parado (`quiet_db`)."""
+
+
+class SyncTargetNotEmptyError(Exception):
+    """O MySQL não tem marca da tabela, mas o destino tem linhas (permanente na fila).
+
+    Acontece depois de `nexus seed --reset`: o `sync_state` foi truncado e os ids recomeçam
+    em 1. Um MERGE de append-only acharia os ids antigos e não faria nada, deixando no destino
+    o conteúdo do dataset anterior.
+    """
 
 
 @dataclass(frozen=True)
@@ -83,11 +99,14 @@ def _append_plan(
     visible_max = int(
         conn.execute(text(f"SELECT COALESCE(MAX(id), 0) FROM `{spec.name}`")).scalar_one()
     )
+    # Hora do instantâneo lida depois do MAX(id): todo id <= visible_max foi alocado antes dela.
+    # O `now` do início segue valendo para decidir se o pendente amadureceu e para o resume_at.
+    snapshot_at: datetime = conn.execute(text("SELECT NOW(6)")).scalar_one()
     old = state.watermark.id
     pending = state.pending
     ripe = pending if pending is not None and pending.at <= now - lag else None
     if lag == timedelta(0):
-        ripe = Snapshot(visible_max, now)  # banco parado: o instantâneo já está maduro
+        ripe = Snapshot(visible_max, snapshot_at)  # banco parado: o instantâneo já está maduro
     batches = extract(
         conn,
         spec,
@@ -105,7 +124,7 @@ def _append_plan(
     else:
         new_wm = old  # um pending ainda não maduro é mantido; nunca é trocado por um mais novo
     if pending is None:
-        pending = Snapshot(visible_max, now) if visible_max > new_wm else None
+        pending = Snapshot(visible_max, snapshot_at) if visible_max > new_wm else None
     resume_at: datetime | None = None
     if _limited(batches, max_rows) and _exists(
         conn, spec, table.c.id > last_read, table.c.id <= visible_max
@@ -192,7 +211,38 @@ def sync_table(
             with tempfile.TemporaryDirectory(prefix=f"sync-{spec.name}-", dir=work_dir) as tmp:
                 return _run(engine, warehouse, spec, lag, batch_size, max_rows, Path(tmp), started)
         finally:
-            lock_conn.execute(text("SELECT RELEASE_LOCK(:n)"), {"n": name})
+            _release(lock_conn, name, spec)
+
+
+def _release(lock_conn: Connection, name: str, spec: SyncTable) -> None:
+    """Solta a trava sem mascarar o erro da execução nem derrubar uma execução que deu certo.
+
+    Se a conexão da trava caiu, o MySQL já soltou a trava; se não, invalidar a conexão a fecha
+    e solta a trava, em vez de devolvê-la ao pool ainda segurando.
+    """
+    try:
+        lock_conn.execute(text("SELECT RELEASE_LOCK(:n)"), {"n": name})
+    except Exception:
+        log.warning(
+            "sync_release_lock_failed", extra={"table": spec.name, "lock": name}, exc_info=True
+        )
+        lock_conn.invalidate()
+
+
+def _check_target(engine: Engine, warehouse: Warehouse, spec: SyncTable) -> None:
+    """Sem marca no MySQL, o destino tem de estar vazio; depois grava a marca zerada."""
+    with engine.connect() as conn:
+        stored = read_state(conn, spec.name).stored
+    if stored:
+        return
+    if not warehouse.is_empty(spec):
+        raise SyncTargetNotEmptyError(
+            f"o destino de {spec.name} tem linhas, mas o MySQL não tem marca dessa tabela "
+            "(banco recarregado com `nexus seed --reset`?); rode `nexus sync init --recreate` "
+            "para recriar o destino antes de sincronizar"
+        )
+    with engine.begin() as conn:
+        claim_state(conn, spec.name)
 
 
 def _run(
@@ -205,6 +255,7 @@ def _run(
     out_dir: Path,
     started: float,
 ) -> SyncResult:
+    _check_target(engine, warehouse, spec)
     with engine.connect() as conn:
         now: datetime = conn.execute(text("SELECT NOW(6)")).scalar_one()
         state = read_state(conn, spec.name)

@@ -23,6 +23,10 @@ class SyncTable:
     key: tuple[str, ...]  # chave do MERGE
     watermark: tuple[str, ...]
     money: tuple[str, ...]  # colunas somadas no checksum
+    # Colunas somadas no termo de conteúdo do checksum (datas em microssegundos desde a época).
+    # Mutáveis: updated_at. Append-only: created_at e as FKs, para que um destino com o conteúdo
+    # de outro dataset (re-seed com os mesmos ids) não passe na verificação.
+    content: tuple[str, ...]
     partition: str | None  # coluna de partição diária no BigQuery
     cluster: tuple[str, ...]
     columns: tuple[str, ...]  # todas, na ordem do metadata
@@ -35,6 +39,7 @@ def _spec(
     watermark: tuple[str, ...],
     *,
     money: tuple[str, ...] = (),
+    fks: tuple[str, ...] = (),
     partition: str | None = None,
     cluster: tuple[str, ...] | None = None,
 ) -> SyncTable:
@@ -44,6 +49,7 @@ def _spec(
         key=key,
         watermark=watermark,
         money=money,
+        content=("updated_at",) if kind is Kind.MUTABLE else ("created_at", *fks),
         partition=partition,
         cluster=key if cluster is None else cluster,
         columns=tuple(c.name for c in metadata.tables[name].columns),
@@ -59,7 +65,7 @@ TABLES: dict[str, SyncTable] = {
         _spec("customers", Kind.MUTABLE, _ID, _UPDATED),
         _spec("accounts", Kind.MUTABLE, _ID, _UPDATED, money=("balance_cents",)),
         _spec("devices", Kind.APPEND, _ID, _ID),
-        _spec("customer_identifiers", Kind.APPEND, _ID, _ID),
+        _spec("customer_identifiers", Kind.APPEND, _ID, _ID, fks=("customer_id",)),
         _spec(
             "account_devices",
             Kind.MUTABLE,
@@ -72,6 +78,7 @@ TABLES: dict[str, SyncTable] = {
             _ID,
             _ID,
             money=("amount_cents",),
+            fks=("source_account_id", "destination_account_id"),
             partition="created_at",
             cluster=("source_account_id", "destination_account_id"),
         ),
@@ -81,6 +88,7 @@ TABLES: dict[str, SyncTable] = {
             _ID,
             _ID,
             money=("amount_cents",),
+            fks=("transfer_id", "account_id"),
             partition="created_at",
             cluster=("account_id",),
         ),

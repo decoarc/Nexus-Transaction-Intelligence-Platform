@@ -240,3 +240,28 @@ def test_sync_handler_busy_is_transient(clean_db: Engine, sync_wh: InMemoryWareh
     (job,) = _sync_rows(clean_db)
     assert (job.status, job.attempts) == ("queued", 1)
     assert "trava ocupada" in job.last_error
+
+
+@pytest.mark.integration
+def test_sync_handler_missing_project_is_permanent(
+    clean_db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_BQ_PROJECT", "")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(InvalidJobError, match="NEXUS_BQ_PROJECT"):
+            HANDLERS[SYNC](clean_db, {"table": "transfers"})
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.integration
+def test_sync_handler_nonempty_target_without_mark_is_permanent(
+    clean_db: Engine, sync_wh: InMemoryWarehouse
+) -> None:
+    _funded(clean_db, 2)
+    HANDLERS[SYNC](clean_db, {"table": "transfers"})
+    with clean_db.begin() as c:
+        c.execute(text("DELETE FROM sync_state"))
+    with pytest.raises(InvalidJobError, match="--recreate"):
+        HANDLERS[SYNC](clean_db, {"table": "transfers"})

@@ -173,3 +173,56 @@ def test_enqueue_sync_creates_one_job_per_table(
 
     bad = _cli(mysql_url, monkeypatch, "jobs", "enqueue", "sync", "--table", "nao_existe")
     assert bad.exit_code == 1
+
+
+def test_resync_after_reseed_requires_recreate(
+    clean_db: Engine, mysql_url: str, monkeypatch: pytest.MonkeyPatch, wh: InMemoryWarehouse
+) -> None:
+    _accounts(clean_db)
+    assert _cli(mysql_url, monkeypatch, *QUIET).exit_code == 0
+    with clean_db.begin() as c:
+        c.execute(text("DELETE FROM sync_state"))  # o que `nexus seed --reset` faz com a marca
+    blocked = _cli(mysql_url, monkeypatch, *QUIET)
+    assert blocked.exit_code == 1
+    assert "erro: " in blocked.output
+    assert "nexus sync init --recreate" in blocked.output
+    assert "Traceback" not in blocked.output
+
+    recreate = _cli(mysql_url, monkeypatch, "sync", "init", "--recreate")
+    assert recreate.exit_code == 0, recreate.output
+    assert all(not rows for rows in wh.rows.values())
+    with clean_db.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM sync_state")).scalar_one() == 0
+
+    again = _cli(mysql_url, monkeypatch, *QUIET)
+    assert again.exit_code == 0, again.output
+    verify = _cli(mysql_url, monkeypatch, "sync", "verify")
+    assert verify.exit_code == 0, verify.output
+
+
+def test_init_recreate_respects_table(
+    clean_db: Engine, mysql_url: str, monkeypatch: pytest.MonkeyPatch, wh: InMemoryWarehouse
+) -> None:
+    _accounts(clean_db)
+    assert _cli(mysql_url, monkeypatch, *QUIET).exit_code == 0
+    result = _cli(mysql_url, monkeypatch, "sync", "init", "--recreate", "--table", "transfers")
+    assert result.exit_code == 0, result.output
+    assert wh.rows["transfers"] == {}
+    assert len(wh.rows["customers"]) == 3
+    with clean_db.connect() as c:
+        names = set(c.execute(text("SELECT table_name FROM sync_state")).scalars())
+    assert "transfers" not in names
+    assert "customers" in names
+
+
+def test_verify_reports_pending_snapshot(
+    clean_db: Engine, mysql_url: str, monkeypatch: pytest.MonkeyPatch, wh: InMemoryWarehouse
+) -> None:
+    _accounts(clean_db)
+    run = _cli(mysql_url, monkeypatch, "sync", "run", "--table", "transfers")  # margem padrão
+    assert run.exit_code == 0, run.output
+    assert len(wh.rows["transfers"]) == 3  # copiado, mas a marca espera o instantâneo amadurecer
+    result = _cli(mysql_url, monkeypatch, "sync", "verify", "--table", "transfers")
+    assert result.exit_code == 1
+    assert "transfers: marca ainda não avançou (instantâneo pendente)" in result.output
+    assert "nunca sincronizada" not in result.output

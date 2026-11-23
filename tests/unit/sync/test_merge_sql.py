@@ -74,3 +74,25 @@ def test_checksum_sql_pins_full_three_column_tuple() -> None:
         f"WHERE updated_at < {ts} OR (updated_at = {ts} AND "
         "(account_id < 7 OR (account_id = 7 AND (device_id <= 8))))"
     )
+
+
+def test_checksum_sql_append_content_sums_created_at_and_fks() -> None:
+    sql = checksum_sql(TABLES["transfers"], "nexus", None)
+    assert (
+        "CAST(IFNULL(UNIX_MICROS(created_at), 0) + IFNULL(source_account_id, 0)"
+        " + IFNULL(destination_account_id, 0) AS BIGNUMERIC)"
+    ) in sql
+    assert "AS content_sum" in sql
+
+
+def test_catalog_content_columns() -> None:
+    assert TABLES["devices"].content == ("created_at",)
+    assert TABLES["customer_identifiers"].content == ("created_at", "customer_id")
+    assert TABLES["transfers"].content == (
+        "created_at",
+        "source_account_id",
+        "destination_account_id",
+    )
+    assert TABLES["ledger_entries"].content == ("created_at", "transfer_id", "account_id")
+    for name in ("customers", "accounts", "account_devices", "risk_alerts"):
+        assert TABLES[name].content == ("updated_at",)

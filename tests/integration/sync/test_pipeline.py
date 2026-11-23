@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -11,7 +12,13 @@ from nexus.generator.loader import load_dataset
 from nexus.sync import pipeline
 from nexus.sync.catalog import TABLES, get_table
 from nexus.sync.memory import InMemoryWarehouse
-from nexus.sync.pipeline import SyncBusyError, SyncResult, UnsafeLagError, sync_table
+from nexus.sync.pipeline import (
+    SyncBusyError,
+    SyncResult,
+    SyncTargetNotEmptyError,
+    UnsafeLagError,
+    sync_table,
+)
 from nexus.sync.state import Watermark, read_state, write_state
 from nexus.transfers.models import TransferRequest
 from nexus.transfers.service import post_transfer
@@ -358,3 +365,63 @@ def test_account_devices_incremental(clean_db: Engine) -> None:
     wm = _state_wm(clean_db, "account_devices")
     assert wm == Watermark(updated_at, account_id, device_id)
     assert wm.id2 == device_id
+
+
+def test_fresh_mark_with_nonempty_target_raises(clean_db: Engine) -> None:
+    """Re-seed: o MySQL perdeu a marca (sync_state truncado), mas o destino tem linhas."""
+    _accounts(clean_db, 3)
+    wh = InMemoryWarehouse()
+    _sync(clean_db, wh, "transfers", **QUIET)
+    with clean_db.begin() as c:
+        c.execute(text("DELETE FROM sync_state"))
+    merges = wh.merges
+    with pytest.raises(SyncTargetNotEmptyError, match="nexus sync init --recreate"):
+        _sync(clean_db, wh, "transfers", **QUIET)
+    assert wh.merges == merges
+    with clean_db.connect() as c:
+        assert read_state(c, "transfers").stored is False
+
+
+def test_fresh_mark_with_empty_target_claims_state(clean_db: Engine) -> None:
+    _accounts(clean_db, 2)
+    wh = InMemoryWarehouse()
+    result = _sync(clean_db, wh, "transfers", **QUIET)
+    assert result.rows == 2
+    with clean_db.connect() as c:
+        assert read_state(c, "transfers").stored is True
+
+
+def test_snapshot_time_is_read_after_max_id(clean_db: Engine) -> None:
+    """O instantâneo usa um NOW(6) lido depois do MAX(id), não o `now` do início."""
+    _accounts(clean_db, 2)
+    wh = InMemoryWarehouse()
+    _sync(clean_db, wh, "transfers", lag=LAG)
+    with clean_db.connect() as c:
+        state = read_state(c, "transfers")
+    assert state.pending is not None and state.last_run_at is not None
+    assert state.pending.at > state.last_run_at
+
+
+def test_release_lock_failure_is_logged_not_raised(
+    clean_db: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _accounts(clean_db, 2)
+    wh = InMemoryWarehouse()
+    real = Connection.execute
+
+    def failing(self: Connection, statement: Any, *args: Any, **kw: Any) -> Any:
+        result = real(self, statement, *args, **kw)
+        if "RELEASE_LOCK" in str(statement):
+            raise RuntimeError("conexão da trava caiu")
+        return result
+
+    monkeypatch.setattr(Connection, "execute", failing)
+    with caplog.at_level(logging.WARNING, logger="nexus.sync"):
+        result = _sync(clean_db, wh, "transfers", **QUIET)
+    monkeypatch.undo()
+    assert result.rows == 2
+    assert any(r.getMessage() == "sync_release_lock_failed" for r in caplog.records)
+    assert _state_wm(clean_db, "transfers").id == 2
+    # a trava não ficou presa numa conexão do pool
+    with clean_db.connect() as c:
+        assert c.execute(text("SELECT IS_FREE_LOCK('nexus_sync:transfers')")).scalar() == 1

@@ -23,8 +23,13 @@ from nexus.risk.model import Period
 from nexus.risk.report import build_report
 from nexus.sync.bigquery import MissingProjectError, make_warehouse
 from nexus.sync.catalog import TABLES, SyncTable
-from nexus.sync.pipeline import SyncBusyError, UnsafeLagError, sync_table
-from nexus.sync.state import Watermark, read_state
+from nexus.sync.pipeline import (
+    SyncBusyError,
+    SyncTargetNotEmptyError,
+    UnsafeLagError,
+    sync_table,
+)
+from nexus.sync.state import Watermark, clear_state, read_state
 from nexus.sync.verify import verify_table
 from nexus.sync.warehouse import Checksum, Warehouse
 
@@ -239,15 +244,38 @@ def _mark(wm: Watermark) -> str:
 
 
 def _numbers(c: Checksum) -> str:
-    return f"{c.count}/{c.key_sum}/{c.money_sum}/{c.updated_sum}"
+    return f"{c.count}/{c.key_sum}/{c.money_sum}/{c.content_sum}"
 
 
 @sync_app.command("init")
-def sync_init() -> None:
-    """Cria o dataset e as tabelas de destino, se faltarem."""
+def sync_init(
+    table: TableOpt = None,
+    recreate: Annotated[
+        bool,
+        typer.Option(
+            "--recreate",
+            help="Apaga e recria as tabelas de destino e zera a marca delas (após seed --reset)",
+        ),
+    ] = False,
+) -> None:
+    """Cria o dataset e as tabelas de destino, se faltarem (todas, se nenhuma for indicada)."""
+    specs = _selected(table)
     warehouse = _warehouse_or_exit()
-    warehouse.ensure_tables(list(TABLES.values()))
-    typer.echo(f"dataset {get_settings().bq_dataset}: {len(TABLES)} tabelas prontas")
+    if recreate:
+        # Marca primeiro: se o recreate falhar no meio, o destino sem marca é recusado pelo sync
+        # (destino não vazio) ou recomeça do zero; nunca fica marca apontando para destino vazio.
+        engine = make_engine(get_settings().database_url)
+        try:
+            with engine.begin() as conn:
+                clear_state(conn, [s.name for s in specs])
+        finally:
+            engine.dispose()
+        warehouse.recreate_tables(specs)
+        verb = "recriadas"
+    else:
+        warehouse.ensure_tables(specs)
+        verb = "prontas"
+    typer.echo(f"dataset {get_settings().bq_dataset}: {len(specs)} tabelas {verb}")
 
 
 @sync_app.command("run")
@@ -273,6 +301,9 @@ def sync_run(
             except SyncBusyError:
                 typer.echo(f"{spec.name}: ocupada, pulada")
                 continue
+            except SyncTargetNotEmptyError as exc:
+                typer.echo(f"erro: {exc}", err=True)
+                raise typer.Exit(1) from exc
             except UnsafeLagError as exc:
                 msg = (
                     "--lag 0 exige --quiet-db (nenhuma escrita em andamento)"
@@ -300,12 +331,20 @@ def sync_verify(table: TableOpt = None) -> None:
     try:
         for spec in specs:
             with engine.connect() as conn:
-                wm = read_state(conn, spec.name).watermark
+                state = read_state(conn, spec.name)
                 has_rows = (
                     conn.execute(text(f"SELECT 1 FROM `{spec.name}` LIMIT 1")).first() is not None
                 )
+            wm = state.watermark
             if wm.id == 0 and wm.updated_at is None and has_rows:
-                typer.echo(f"{spec.name}: nunca sincronizada")
+                # Com margem, a 1ª execução copia as append-only mas a marca só anda quando o
+                # instantâneo amadurecer: não dá para verificar ainda, mas não é "nunca".
+                why = (
+                    "marca ainda não avançou (instantâneo pendente)"
+                    if state.pending is not None
+                    else "nunca sincronizada"
+                )
+                typer.echo(f"{spec.name}: {why}")
                 failed = True
                 continue
             result = verify_table(engine, warehouse, spec)
@@ -313,7 +352,7 @@ def sync_verify(table: TableOpt = None) -> None:
             typer.echo(
                 f"{spec.name}: {'ok' if result.ok else 'DIVERGENTE'} "
                 f"(mysql {_numbers(result.mysql)}, destino {_numbers(result.warehouse)}; "
-                "contagem/chave/valor/updated_at)"
+                "contagem/chave/valor/conteúdo)"
             )
     finally:
         engine.dispose()

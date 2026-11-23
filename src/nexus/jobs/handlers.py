@@ -14,9 +14,9 @@ from nexus.jobs.worker import Handler, InvalidJobError
 from nexus.risk.catalog import sync_catalog
 from nexus.risk.detect import RULES, STATE_RULES, run_detection
 from nexus.risk.model import Period
-from nexus.sync.bigquery import make_warehouse
+from nexus.sync.bigquery import MissingProjectError, make_warehouse
 from nexus.sync.catalog import TABLES
-from nexus.sync.pipeline import sync_table
+from nexus.sync.pipeline import SyncTargetNotEmptyError, sync_table
 from nexus.sync.warehouse import Warehouse
 
 RISK_DETECTION = "risk_detection"
@@ -145,8 +145,16 @@ def _sync(engine: Engine, payload: dict[str, Any]) -> None:
     table = payload.get("table")
     if set(payload) != {"table"} or not isinstance(table, str) or table not in TABLES:
         raise InvalidJobError(f"payload de sync inválido: {payload}")
-    # Margem padrão (5 min) e nunca `quiet_db`: na fila o banco está em uso.
-    result = sync_table(engine, _warehouse(), TABLES[table], max_rows=SYNC_JOB_MAX_ROWS)
+    # Sem projeto ou com destino a recriar, repetir não muda nada: erro permanente.
+    try:
+        warehouse = _warehouse()
+    except MissingProjectError as exc:
+        raise InvalidJobError(str(exc)) from exc
+    try:
+        # Margem padrão (5 min) e nunca `quiet_db`: na fila o banco está em uso.
+        result = sync_table(engine, warehouse, TABLES[table], max_rows=SYNC_JOB_MAX_ROWS)
+    except SyncTargetNotEmptyError as exc:
+        raise InvalidJobError(str(exc)) from exc
     if result.resume_at is not None:
         # resume_at é o relógio do MySQL: já inclui a espera até o instantâneo amadurecer.
         run_after = result.resume_at

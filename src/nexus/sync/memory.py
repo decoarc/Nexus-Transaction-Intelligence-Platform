@@ -26,6 +26,16 @@ def _micros(value: datetime) -> int:
     return micros
 
 
+def _content_value(value: Any) -> int:
+    """Mesma aritmética do BigQuery: data em microssegundos, NULL como 0."""
+    if value is None:
+        return 0
+    if isinstance(value, datetime):
+        return _micros(value)
+    number: int = value
+    return number
+
+
 class InMemoryWarehouse:
     def __init__(self) -> None:
         self.rows: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
@@ -35,6 +45,13 @@ class InMemoryWarehouse:
     def ensure_tables(self, specs: Sequence[SyncTable]) -> None:
         for spec in specs:
             self.rows.setdefault(spec.name, {})
+
+    def recreate_tables(self, specs: Sequence[SyncTable]) -> None:
+        for spec in specs:
+            self.rows[spec.name] = {}
+
+    def is_empty(self, spec: SyncTable) -> bool:
+        return not self.rows.get(spec.name)
 
     def load_staging(self, spec: SyncTable, run_id: str, files: Sequence[Path]) -> str:
         name = staging_name(spec, run_id)
@@ -70,13 +87,12 @@ class InMemoryWarehouse:
 
     def checksum(self, spec: SyncTable, upto: Watermark | None) -> Checksum:
         bound = None if upto is None else [_utc(v) for v in upto_values(spec, upto)]
-        count = key_sum = money_sum = updated_sum = 0
+        count = key_sum = money_sum = content_sum = 0
         for row in self.rows.get(spec.name, {}).values():
             if bound is not None and [_utc(row[c]) for c in spec.watermark] > bound:
                 continue
             count += 1
             key_sum += sum(row[c] for c in spec.key)
             money_sum += sum(row[c] or 0 for c in spec.money)
-            if spec.kind is Kind.MUTABLE:
-                updated_sum += _micros(row["updated_at"])
-        return Checksum(count, key_sum, money_sum, updated_sum)
+            content_sum += sum(_content_value(row[c]) for c in spec.content)
+        return Checksum(count, key_sum, money_sum, content_sum)

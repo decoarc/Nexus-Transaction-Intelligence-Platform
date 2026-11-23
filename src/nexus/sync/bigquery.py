@@ -74,6 +74,25 @@ class BigQueryWarehouse:
             table.clustering_fields = list(spec.cluster)
             self.client.create_table(table, exists_ok=True)
 
+    def recreate_tables(self, specs: Sequence[SyncTable]) -> None:
+        for spec in specs:
+            self.client.delete_table(self._ref(spec.name), not_found_ok=True)
+        self.ensure_tables(specs)
+
+    def is_empty(self, spec: SyncTable) -> bool:
+        """Pelo metadado (`num_rows`), sem consulta e sem custo.
+
+        `num_rows` é exato aqui: o destino só recebe linhas por load job e MERGE, nunca por
+        streaming, então não há buffer de streaming fora da contagem.
+        """
+        from google.api_core.exceptions import NotFound
+
+        try:
+            table = self.client.get_table(self._ref(spec.name))
+        except NotFound:
+            return True
+        return not table.num_rows
+
     def load_staging(self, spec: SyncTable, run_id: str, files: Sequence[Path]) -> str:
         from google.cloud import bigquery
 
@@ -117,7 +136,7 @@ class BigQueryWarehouse:
             count=int(row["n"] or 0),
             key_sum=int(row["key_sum"] or 0),
             money_sum=int(row["money_sum"] or 0),
-            updated_sum=int(row["updated_sum"] or 0),
+            content_sum=int(row["content_sum"] or 0),
         )
 
 

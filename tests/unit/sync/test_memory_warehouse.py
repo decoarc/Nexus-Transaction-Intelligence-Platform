@@ -106,7 +106,7 @@ def test_checksum_counts_and_sums(tmp_path: Path) -> None:
     minute = 60 * 1_000_000
     full = wh.checksum(spec, None)
     assert (full.count, full.key_sum, full.money_sum) == (3, 6, 600)
-    assert full.updated_sum == 3 * base + 6 * minute
+    assert full.content_sum == 3 * base + 6 * minute
     # upto naive (UTC) até a conta 2
     upto = wh.checksum(spec, Watermark(datetime(2026, 1, 1, 0, 2), 2))
     assert (upto.count, upto.key_sum, upto.money_sum) == (2, 3, 300)
@@ -118,7 +118,9 @@ def test_checksum_append_upto_id(tmp_path: Path) -> None:
     wh.ensure_tables([spec])
     wh.merge(spec, _load(wh, spec, tmp_path, [_transfer(1, 10), _transfer(5, 20)], "a"))
     c = wh.checksum(spec, Watermark(None, 3))
-    assert (c.count, c.key_sum, c.money_sum, c.updated_sum) == (1, 1, 10, 0)
+    t0 = int(T0.timestamp()) * 1_000_000
+    # conteúdo: created_at em microssegundos + as FKs (o preenchimento põe 0 nas FKs)
+    assert (c.count, c.key_sum, c.money_sum, c.content_sum) == (1, 1, 10, t0)
 
 
 def test_checksum_mutable_tie_on_updated_at_uses_id_tiebreak(tmp_path: Path) -> None:
@@ -136,4 +138,39 @@ def test_checksum_mutable_tie_on_updated_at_uses_id_tiebreak(tmp_path: Path) -> 
     naive = datetime(2026, 1, 1, 0, 5)
     c = wh.checksum(spec, Watermark(naive, 1, 2))
     assert (c.count, c.key_sum) == (2, 5)  # (1,1) e (1,2) entram; (1,3) e (2,1) não
-    assert c.updated_sum == 2 * int(ts.timestamp()) * 1_000_000
+    assert c.content_sum == 2 * int(ts.timestamp()) * 1_000_000
+
+
+def test_checksum_append_content_covers_created_at_and_fks(tmp_path: Path) -> None:
+    spec = TABLES["ledger_entries"]
+    wh = InMemoryWarehouse()
+    wh.ensure_tables([spec])
+    rows = [
+        {"id": 1, "transfer_id": 1, "account_id": 3, "amount_cents": -5, "created_at": T0},
+        {"id": 2, "transfer_id": 1, "account_id": 4, "amount_cents": 5, "created_at": T0},
+    ]
+    wh.merge(spec, _load(wh, spec, tmp_path, rows, "a"))
+    before = wh.checksum(spec, None)
+    assert before.content_sum == 2 * int(T0.timestamp()) * 1_000_000 + 1 + 3 + 1 + 4
+    # mesma chave, mesma contagem, mesmo valor; só a conta mudou (o cenário do re-seed)
+    wh.rows["ledger_entries"][(1,)]["account_id"] = 9
+    after = wh.checksum(spec, None)
+    assert (after.count, after.key_sum, after.money_sum) == (
+        before.count,
+        before.key_sum,
+        before.money_sum,
+    )
+    assert after.content_sum != before.content_sum
+
+
+def test_is_empty_and_recreate(tmp_path: Path) -> None:
+    spec = TABLES["transfers"]
+    wh = InMemoryWarehouse()
+    assert wh.is_empty(spec)  # nem existe
+    wh.ensure_tables([spec])
+    assert wh.is_empty(spec)
+    wh.merge(spec, _load(wh, spec, tmp_path, [_transfer(1, 10)], "a"))
+    assert not wh.is_empty(spec)
+    wh.recreate_tables([spec])
+    assert wh.is_empty(spec)
+    assert "transfers" in wh.rows

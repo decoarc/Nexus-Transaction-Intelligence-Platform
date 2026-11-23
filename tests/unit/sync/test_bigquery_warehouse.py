@@ -6,9 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
 from google.cloud import bigquery
 
-from nexus.sync.bigquery import BigQueryWarehouse
+from nexus.config import Settings
+from nexus.sync.bigquery import BigQueryWarehouse, MissingProjectError, make_warehouse
 from nexus.sync.catalog import get_table
 from nexus.sync.state import Watermark
 from nexus.sync.warehouse import Checksum, checksum_sql, merge_sql
@@ -35,12 +37,16 @@ class FakeClient:
         self.queries: list[tuple[str, Any]] = []
         self.loads: list[tuple[Any, Any]] = []
         self.deleted: list[tuple[Any, bool]] = []
+        self.got: list[Any] = []
+        self.order: list[str] = []
+        self.num_rows: int | None = 0
 
     def create_dataset(self, dataset: Any, exists_ok: bool = False) -> None:
         self.datasets.append((dataset, exists_ok))
 
     def create_table(self, table: Any, exists_ok: bool = False) -> Any:
         self.tables.append((table, exists_ok))
+        self.order.append("create")
         return table
 
     def query(self, sql: str, job_config: Any = None) -> FakeJob:
@@ -53,6 +59,15 @@ class FakeClient:
 
     def delete_table(self, table: Any, not_found_ok: bool = False) -> None:
         self.deleted.append((table, not_found_ok))
+        self.order.append("delete")
+
+    def get_table(self, table: Any) -> Any:
+        self.got.append(table)
+        if self.num_rows is None:
+            from google.api_core.exceptions import NotFound
+
+            raise NotFound("tabela não existe")  # type: ignore[no-untyped-call]
+        return SimpleNamespace(num_rows=self.num_rows)
 
 
 def _wh(client: FakeClient) -> BigQueryWarehouse:
@@ -110,7 +125,7 @@ def test_merge_passes_cap_and_maps_stats() -> None:
 
 
 def test_checksum_converts_decimals() -> None:
-    row = {"n": 3, "key_sum": Decimal(6), "money_sum": Decimal(-50), "updated_sum": None}
+    row = {"n": 3, "key_sum": Decimal(6), "money_sum": Decimal(-50), "content_sum": None}
     client = FakeClient([row])
     spec = get_table("accounts")
     upto = Watermark(updated_at=datetime(2026, 1, 1), id=4)
@@ -136,3 +151,57 @@ def test_import_does_not_load_google_bigquery() -> None:
     )
     done = subprocess.run([sys.executable, "-c", code], check=False)
     assert done.returncode == 0
+
+
+def test_is_empty_reads_table_metadata_without_query() -> None:
+    client = FakeClient()
+    spec = get_table("transfers")
+    client.num_rows = 0
+    assert _wh(client).is_empty(spec) is True
+    client.num_rows = 12
+    assert _wh(client).is_empty(spec) is False
+    client.num_rows = None  # tabela não existe
+    assert _wh(client).is_empty(spec) is True
+    assert client.queries == []  # metadado, sem custo de consulta
+    assert str(client.got[0]) == "proj.nexus.transfers"
+
+
+def test_recreate_tables_drops_then_creates() -> None:
+    client = FakeClient()
+    specs = [get_table("transfers"), get_table("customers")]
+    _wh(client).recreate_tables(specs)
+    assert [(str(t), ok) for t, ok in client.deleted] == [
+        ("proj.nexus.transfers", True),
+        ("proj.nexus.customers", True),
+    ]
+    assert client.order == ["delete", "delete", "create", "create"]
+    assert {t.table_id for t, _ in client.tables} == {"transfers", "customers"}
+
+
+def test_make_warehouse_uses_only_nexus_bq_project(monkeypatch: Any) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            self.project = kwargs["project"]
+
+    monkeypatch.setattr(bigquery, "Client", Client)
+    settings = Settings(
+        pii_pepper="pepper-de-teste-0123456789",
+        bq_project="projeto-do-env",
+        bq_location="EU",
+        bq_dataset="ds",
+        bq_max_bytes_billed=123,
+    )
+    wh = make_warehouse(settings)
+    assert calls == [{"project": "projeto-do-env", "location": "EU"}]
+    assert isinstance(wh, BigQueryWarehouse)
+    assert (wh.dataset, wh.location, wh.max_bytes_billed) == ("ds", "EU", 123)
+
+
+@pytest.mark.parametrize("project", [None, ""])
+def test_make_warehouse_without_project_raises(project: str | None) -> None:
+    settings = Settings(pii_pepper="pepper-de-teste-0123456789", bq_project=project)
+    with pytest.raises(MissingProjectError):
+        make_warehouse(settings)
