@@ -1,0 +1,236 @@
+"""Sincronização de uma tabela: trava, extração com margem de atraso, staging, MERGE e estado.
+
+A marca só é gravada depois do MERGE. Uma falha antes disso faz a próxima execução reler o
+mesmo intervalo, e o MERGE absorve a repetição (design da Fase 5, "Fluxo de uma execução").
+"""
+
+import logging
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import Connection, Engine, literal, select, text, tuple_
+
+from nexus.db.schema import metadata
+from nexus.sync.catalog import Kind, SyncTable
+from nexus.sync.extract import Batch, extract
+from nexus.sync.state import Snapshot, SyncState, Watermark, read_state, write_state
+from nexus.sync.warehouse import MergeStats, Warehouse
+
+log = logging.getLogger("nexus.sync")
+
+
+class SyncBusyError(Exception):
+    """Outra sincronização da mesma tabela segura a trava (transitório na fila)."""
+
+
+class UnsafeLagError(ValueError):
+    """Margem zero só vale com o banco parado (`quiet_db`)."""
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    table: str
+    rows: int  # linhas extraídas nesta execução
+    merge: MergeStats | None  # None quando não houve linha
+    watermark: Watermark  # marca gravada
+    has_more: bool  # parou no max_rows com linhas restantes
+    seconds: float
+
+
+@dataclass(frozen=True)
+class _Plan:
+    batches: list[Batch]
+    watermark: Watermark
+    pending: Snapshot | None
+    has_more: bool
+
+
+def lock_name(spec: SyncTable) -> str:
+    return f"nexus_sync:{spec.name}"
+
+
+def _append_plan(
+    conn: Connection,
+    spec: SyncTable,
+    state: SyncState,
+    now: datetime,
+    lag: timedelta,
+    *,
+    batch_size: int,
+    max_rows: int | None,
+    out_dir: Path,
+) -> _Plan:
+    table = metadata.tables[spec.name]
+    visible_max = int(
+        conn.execute(text(f"SELECT COALESCE(MAX(id), 0) FROM `{spec.name}`")).scalar_one()
+    )
+    old = state.watermark.id
+    pending = state.pending
+    ripe = pending if pending is not None and pending.at <= now - lag else None
+    if lag == timedelta(0):
+        ripe = Snapshot(visible_max, now)  # banco parado: o instantâneo já está maduro
+    batches = extract(
+        conn,
+        spec,
+        after=state.watermark,
+        until_id=visible_max,
+        cutoff=None,
+        batch_size=batch_size,
+        max_rows=max_rows,
+        out_dir=out_dir,
+    )
+    last_read = batches[-1].last.id if batches else old
+    if ripe is not None:
+        new_wm = min(ripe.max_id, max(last_read, old))
+        pending = None if new_wm == ripe.max_id else ripe  # ainda falta ler até ripe.max_id
+    else:
+        new_wm = old  # um pending ainda não maduro é mantido; nunca é trocado por um mais novo
+    if pending is None:
+        pending = Snapshot(visible_max, now) if visible_max > new_wm else None
+    has_more = _limited(batches, max_rows) and _exists(
+        conn, spec, table.c.id > last_read, table.c.id <= visible_max
+    )
+    return _Plan(batches, Watermark(None, new_wm), pending, has_more)
+
+
+def _mutable_plan(
+    conn: Connection,
+    spec: SyncTable,
+    state: SyncState,
+    now: datetime,
+    lag: timedelta,
+    *,
+    batch_size: int,
+    max_rows: int | None,
+    out_dir: Path,
+) -> _Plan:
+    cutoff = now - lag
+    batches = extract(
+        conn,
+        spec,
+        after=state.watermark,
+        until_id=None,
+        cutoff=cutoff,
+        batch_size=batch_size,
+        max_rows=max_rows,
+        out_dir=out_dir,
+    )
+    new_wm = batches[-1].last if batches else state.watermark
+    has_more = False
+    if _limited(batches, max_rows):
+        table = metadata.tables[spec.name]
+        cols = [table.c[c] for c in spec.watermark]
+        values: list[Any] = [new_wm.updated_at, new_wm.id, new_wm.id2][: len(cols)]
+        has_more = _exists(
+            conn, spec, tuple_(*cols) > tuple_(*values), table.c.updated_at <= cutoff
+        )
+    return _Plan(batches, new_wm, None, has_more)
+
+
+def _limited(batches: list[Batch], max_rows: int | None) -> bool:
+    return max_rows is not None and sum(b.rows for b in batches) >= max_rows
+
+
+def _exists(conn: Connection, spec: SyncTable, *conditions: Any) -> bool:
+    """Há linha além do que foi lido? (só quando a execução parou no max_rows)"""
+    stmt = select(literal(1)).select_from(metadata.tables[spec.name]).where(*conditions).limit(1)
+    return conn.execute(stmt).first() is not None
+
+
+def _wm_log(wm: Watermark) -> dict[str, Any]:
+    return {
+        "updated_at": wm.updated_at.isoformat() if wm.updated_at else None,
+        "id": wm.id,
+        "id2": wm.id2,
+    }
+
+
+def sync_table(
+    engine: Engine,
+    warehouse: Warehouse,
+    spec: SyncTable,
+    *,
+    lag: timedelta = timedelta(minutes=5),
+    quiet_db: bool = False,
+    batch_size: int = 100_000,
+    max_rows: int | None = None,
+    work_dir: Path | None = None,
+) -> SyncResult:
+    """Sincroniza uma tabela do MySQL com o destino e grava a nova marca depois do MERGE."""
+    if lag < timedelta(0):
+        raise UnsafeLagError(f"margem negativa: {lag}")
+    if lag == timedelta(0) and not quiet_db:
+        raise UnsafeLagError("lag 0 só com quiet_db: sem margem, commits fora de ordem se perdem")
+    started = time.monotonic()
+    name = lock_name(spec)
+    with engine.connect() as lock_conn:
+        got = lock_conn.execute(text("SELECT GET_LOCK(:n, 0)"), {"n": name}).scalar()
+        if got != 1:
+            raise SyncBusyError(f"trava ocupada: {name}")
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"sync-{spec.name}-", dir=work_dir) as tmp:
+                return _run(engine, warehouse, spec, lag, batch_size, max_rows, Path(tmp), started)
+        finally:
+            lock_conn.execute(text("SELECT RELEASE_LOCK(:n)"), {"n": name})
+
+
+def _run(
+    engine: Engine,
+    warehouse: Warehouse,
+    spec: SyncTable,
+    lag: timedelta,
+    batch_size: int,
+    max_rows: int | None,
+    out_dir: Path,
+    started: float,
+) -> SyncResult:
+    with engine.connect() as conn:
+        now: datetime = conn.execute(text("SELECT NOW(6)")).scalar_one()
+        state = read_state(conn, spec.name)
+        plan_for = _append_plan if spec.kind is Kind.APPEND else _mutable_plan
+        plan = plan_for(
+            conn, spec, state, now, lag, batch_size=batch_size, max_rows=max_rows, out_dir=out_dir
+        )
+    rows = sum(b.rows for b in plan.batches)
+    stats: MergeStats | None = None
+    staging: str | None = None
+    if plan.batches:
+        run_id = uuid4().hex[:12]
+        staging = warehouse.load_staging(spec, run_id, [b.path for b in plan.batches])
+        stats = warehouse.merge(spec, staging)
+    with engine.begin() as conn:
+        write_state(
+            conn, spec.name, watermark=plan.watermark, pending=plan.pending, rows=rows, now=now
+        )
+    if staging is not None:
+        try:
+            warehouse.drop_staging(staging)
+        except Exception:
+            log.warning(
+                "sync_drop_staging_failed",
+                extra={"table": spec.name, "staging": staging},
+                exc_info=True,
+            )
+    seconds = time.monotonic() - started
+    result = SyncResult(spec.name, rows, stats, plan.watermark, plan.has_more, seconds)
+    log.info(
+        "sync_table",
+        extra={
+            "table": spec.name,
+            "rows": rows,
+            "batches": len(plan.batches),
+            "inserted": stats.inserted if stats else 0,
+            "updated": stats.updated if stats else 0,
+            "bytes_processed": stats.bytes_processed if stats else 0,
+            "bytes_billed": stats.bytes_billed if stats else 0,
+            "seconds": round(seconds, 3),
+            "watermark": _wm_log(plan.watermark),
+            "has_more": plan.has_more,
+        },
+    )
+    return result
