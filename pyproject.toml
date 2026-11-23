@@ -64,7 +64,10 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["integration: precisa de Docker"]
+markers = [
+    "integration: precisa de Docker",
+    "bigquery: precisa de NEXUS_BQ_PROJECT e credenciais GCP",
+]
 addopts = "-ra --strict-markers"
 
 [tool.poe.tasks]
