@@ -34,12 +34,26 @@ class UnsafeLagError(ValueError):
 
 @dataclass(frozen=True)
 class SyncResult:
+    """Resultado de uma execução.
+
+    `resume_at` diz quando vale rodar de novo, no relógio do MySQL (`NOW(6)`, UTC sem fuso):
+    - `None`: terminou, sem linha restante ao alcance;
+    - o `now` da execução: parou no `max_rows` e a marca avançou, pode seguir já;
+    - `pending.at + lag`: parou no `max_rows` mas a marca não pôde avançar (append-only sem
+      instantâneo maduro). Repetir antes disso só relê e refaz o MERGE das mesmas linhas.
+    """
+
     table: str
     rows: int  # linhas extraídas nesta execução
     merge: MergeStats | None  # None quando não houve linha
     watermark: Watermark  # marca gravada
-    has_more: bool  # parou no max_rows com linhas restantes
+    resume_at: datetime | None
     seconds: float
+
+    @property
+    def has_more(self) -> bool:
+        """Parou no max_rows com linhas restantes."""
+        return self.resume_at is not None
 
 
 @dataclass(frozen=True)
@@ -47,7 +61,7 @@ class _Plan:
     batches: list[Batch]
     watermark: Watermark
     pending: Snapshot | None
-    has_more: bool
+    resume_at: datetime | None
 
 
 def lock_name(spec: SyncTable) -> str:
@@ -92,10 +106,13 @@ def _append_plan(
         new_wm = old  # um pending ainda não maduro é mantido; nunca é trocado por um mais novo
     if pending is None:
         pending = Snapshot(visible_max, now) if visible_max > new_wm else None
-    has_more = _limited(batches, max_rows) and _exists(
+    resume_at: datetime | None = None
+    if _limited(batches, max_rows) and _exists(
         conn, spec, table.c.id > last_read, table.c.id <= visible_max
-    )
-    return _Plan(batches, Watermark(None, new_wm), pending, has_more)
+    ):
+        # Se a marca não andou, só adianta voltar quando o instantâneo amadurecer.
+        resume_at = now if new_wm > old or pending is None else pending.at + lag
+    return _Plan(batches, Watermark(None, new_wm), pending, resume_at)
 
 
 def _mutable_plan(
@@ -121,15 +138,14 @@ def _mutable_plan(
         out_dir=out_dir,
     )
     new_wm = batches[-1].last if batches else state.watermark
-    has_more = False
+    resume_at: datetime | None = None
     if _limited(batches, max_rows):
         table = metadata.tables[spec.name]
         cols = [table.c[c] for c in spec.watermark]
         values: list[Any] = [new_wm.updated_at, new_wm.id, new_wm.id2][: len(cols)]
-        has_more = _exists(
-            conn, spec, tuple_(*cols) > tuple_(*values), table.c.updated_at <= cutoff
-        )
-    return _Plan(batches, new_wm, None, has_more)
+        if _exists(conn, spec, tuple_(*cols) > tuple_(*values), table.c.updated_at <= cutoff):
+            resume_at = now  # a mutável sempre avança quando lê linhas
+    return _Plan(batches, new_wm, None, resume_at)
 
 
 def _limited(batches: list[Batch], max_rows: int | None) -> bool:
@@ -217,7 +233,7 @@ def _run(
                 exc_info=True,
             )
     seconds = time.monotonic() - started
-    result = SyncResult(spec.name, rows, stats, plan.watermark, plan.has_more, seconds)
+    result = SyncResult(spec.name, rows, stats, plan.watermark, plan.resume_at, seconds)
     log.info(
         "sync_table",
         extra={
@@ -230,7 +246,8 @@ def _run(
             "bytes_billed": stats.bytes_billed if stats else 0,
             "seconds": round(seconds, 3),
             "watermark": _wm_log(plan.watermark),
-            "has_more": plan.has_more,
+            "has_more": result.has_more,
+            "resume_at": plan.resume_at.isoformat() if plan.resume_at else None,
         },
     )
     return result

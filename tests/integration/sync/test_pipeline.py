@@ -282,8 +282,34 @@ def test_max_rows_sets_has_more(clean_db: Engine) -> None:
     ]
     assert [r.rows for r in results] == [2, 2, 1]
     assert [r.has_more for r in results] == [True, True, False]
+    assert results[-1].resume_at is None
     assert [r.watermark.id for r in results] == [2, 4, 5]
     assert len(wh.rows["transfers"]) == 5
+
+
+def test_truncated_without_ripe_pending_defers_resume(clean_db: Engine) -> None:
+    _accounts(clean_db, 5)
+    wh = InMemoryWarehouse()
+    first = _sync(clean_db, wh, "transfers", lag=LAG, max_rows=2)
+    with clean_db.connect() as c:
+        state = read_state(c, "transfers")
+    assert first.rows == 2
+    assert state.watermark.id == 0  # nenhum instantâneo maduro: a marca não pode avançar
+    assert first.has_more is True
+    assert state.pending is not None
+    assert first.resume_at == state.pending.at + LAG  # retomar só quando ele amadurecer
+
+    with clean_db.begin() as conn:
+        conn.execute(text("UPDATE sync_state SET pending_at = pending_at - INTERVAL 10 MINUTE"))
+    second = _sync(clean_db, wh, "transfers", lag=LAG, max_rows=2)
+    with clean_db.connect() as c:
+        after = read_state(c, "transfers")
+        now = c.execute(text("SELECT NOW(6)")).scalar_one()
+    assert after.watermark.id == 2
+    assert second.has_more is True
+    assert second.resume_at is not None
+    assert after.last_run_at == second.resume_at  # o `now` da execução, do relógio do MySQL
+    assert second.resume_at <= now
 
 
 def test_mutable_update_reaches_destination(clean_db: Engine) -> None:
