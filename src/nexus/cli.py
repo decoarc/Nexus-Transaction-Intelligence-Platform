@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, select, text
 
 from nexus.api.logging import configure_logging
 from nexus.config import get_settings
@@ -15,18 +15,26 @@ from nexus.db.invariants import check_ledger
 from nexus.db.schema import analysis_jobs
 from nexus.generator.config import config_for
 from nexus.generator.loader import DatabaseNotEmptyError, load_dataset
-from nexus.jobs.handlers import HANDLERS, PURGE_IDEMPOTENCY_KEYS, enqueue_detection
-from nexus.jobs.queue import enqueue, utc_now
+from nexus.jobs.handlers import HANDLERS, PURGE_IDEMPOTENCY_KEYS, enqueue_detection, sync_jobs
+from nexus.jobs.queue import enqueue, enqueue_many, utc_now
 from nexus.jobs.worker import Worker, install_signal_handlers
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Period
 from nexus.risk.report import build_report
+from nexus.sync.bigquery import MissingProjectError, make_warehouse
+from nexus.sync.catalog import TABLES, SyncTable
+from nexus.sync.pipeline import SyncBusyError, UnsafeLagError, sync_table
+from nexus.sync.state import Watermark, read_state
+from nexus.sync.verify import verify_table
+from nexus.sync.warehouse import Checksum, Warehouse
 
 app = typer.Typer(help="Nexus — Transaction Intelligence Platform", no_args_is_help=True)
 jobs_app = typer.Typer(help="Fila de jobs em analysis_jobs.", no_args_is_help=True)
 enqueue_app = typer.Typer(help="Cria jobs na fila.", no_args_is_help=True)
 jobs_app.add_typer(enqueue_app, name="enqueue")
 app.add_typer(jobs_app, name="jobs")
+sync_app = typer.Typer(help="Sincroniza o MySQL com o BigQuery.", no_args_is_help=True)
+app.add_typer(sync_app, name="sync")
 
 
 class Profile(StrEnum):
@@ -174,6 +182,161 @@ def enqueue_purge() -> None:
     finally:
         engine.dispose()
     typer.echo(f"job {job_id} criado")
+
+
+TableOpt = Annotated[list[str] | None, typer.Option("--table", help="Só esta tabela (repetível)")]
+
+
+def _selected(names: list[str] | None) -> list[SyncTable]:
+    """Tabelas pedidas, na ordem do catálogo; desconhecida dá exit 1."""
+    unknown = [n for n in names or [] if n not in TABLES]
+    if unknown:
+        typer.echo(f"erro: tabela não sincronizada: {', '.join(unknown)}", err=True)
+        raise typer.Exit(1)
+    return [t for t in TABLES.values() if not names or t.name in names]
+
+
+@enqueue_app.command("sync")
+def enqueue_sync(table: TableOpt = None) -> None:
+    """Cria um job `sync` por tabela (todas, se nenhuma for indicada)."""
+    specs = _selected(table)
+    engine = make_engine(get_settings().database_url)
+    try:
+        with engine.begin() as conn:
+            created = enqueue_many(conn, sync_jobs([t.name for t in specs]), run_after=utc_now())
+    finally:
+        engine.dispose()
+    typer.echo(f"{created} jobs criados")
+
+
+_LAG_UNITS = {"s": 1, "m": 60, "h": 3600}
+
+
+def _parse_lag(value: str) -> timedelta:
+    text_ = value.strip().lower()
+    if text_ == "0":
+        return timedelta(0)
+    if len(text_) > 1 and text_[-1] in _LAG_UNITS and text_[:-1].isdecimal():
+        return timedelta(seconds=int(text_[:-1]) * _LAG_UNITS[text_[-1]])
+    raise typer.BadParameter(f"use 0, <n>s, <n>m ou <n>h (recebido: {value!r})", param_hint="--lag")
+
+
+def _warehouse_or_exit() -> Warehouse:
+    try:
+        return make_warehouse(get_settings())
+    except MissingProjectError as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+def _mark(wm: Watermark) -> str:
+    parts = [f"id={wm.id}"]
+    if wm.id2:
+        parts.append(f"id2={wm.id2}")
+    if wm.updated_at is not None:
+        parts.insert(0, wm.updated_at.isoformat())
+    return " ".join(parts)
+
+
+def _numbers(c: Checksum) -> str:
+    return f"{c.count}/{c.key_sum}/{c.money_sum}/{c.updated_sum}"
+
+
+@sync_app.command("init")
+def sync_init() -> None:
+    """Cria o dataset e as tabelas de destino, se faltarem."""
+    warehouse = _warehouse_or_exit()
+    warehouse.ensure_tables(list(TABLES.values()))
+    typer.echo(f"dataset {get_settings().bq_dataset}: {len(TABLES)} tabelas prontas")
+
+
+@sync_app.command("run")
+def sync_run(
+    table: TableOpt = None,
+    lag: Annotated[str, typer.Option(help="Margem de atraso: 0, <n>s, <n>m ou <n>h")] = "5m",
+    quiet_db: Annotated[
+        bool, typer.Option("--quiet-db", help="Nenhuma escrita em andamento (permite --lag 0)")
+    ] = False,
+    batch_size: Annotated[int, typer.Option(help="Linhas por arquivo Parquet", min=1)] = 100_000,
+) -> None:
+    """Sincroniza as tabelas, na ordem do catálogo, uma linha por tabela."""
+    margin = _parse_lag(lag)
+    specs = _selected(table)
+    warehouse = _warehouse_or_exit()
+    engine = make_engine(get_settings().database_url)
+    try:
+        for spec in specs:
+            try:
+                result = sync_table(
+                    engine, warehouse, spec, lag=margin, quiet_db=quiet_db, batch_size=batch_size
+                )
+            except SyncBusyError:
+                typer.echo(f"{spec.name}: ocupada, pulada")
+                continue
+            except UnsafeLagError as exc:
+                msg = (
+                    "--lag 0 exige --quiet-db (nenhuma escrita em andamento)"
+                    if margin == timedelta(0)
+                    else str(exc)
+                )
+                typer.echo(f"erro: {msg}", err=True)
+                raise typer.Exit(1) from exc
+            processed = result.merge.bytes_processed if result.merge else 0
+            typer.echo(
+                f"{spec.name}: {result.rows} linhas, marca {_mark(result.watermark)}, "
+                f"{processed} bytes, {result.seconds:.1f} s"
+            )
+    finally:
+        engine.dispose()
+
+
+@sync_app.command("verify")
+def sync_verify(table: TableOpt = None) -> None:
+    """Compara contagem e somas entre o MySQL e o destino; exit 1 se algo divergir."""
+    specs = _selected(table)
+    warehouse = _warehouse_or_exit()
+    engine = make_engine(get_settings().database_url)
+    failed = False
+    try:
+        for spec in specs:
+            with engine.connect() as conn:
+                wm = read_state(conn, spec.name).watermark
+                has_rows = (
+                    conn.execute(text(f"SELECT 1 FROM `{spec.name}` LIMIT 1")).first() is not None
+                )
+            if wm.id == 0 and wm.updated_at is None and has_rows:
+                typer.echo(f"{spec.name}: nunca sincronizada")
+                failed = True
+                continue
+            result = verify_table(engine, warehouse, spec)
+            failed = failed or not result.ok
+            typer.echo(
+                f"{spec.name}: {'ok' if result.ok else 'DIVERGENTE'} "
+                f"(mysql {_numbers(result.mysql)}, destino {_numbers(result.warehouse)}; "
+                "contagem/chave/valor/updated_at)"
+            )
+    finally:
+        engine.dispose()
+    if failed:
+        raise typer.Exit(1)
+
+
+@sync_app.command("status")
+def sync_status() -> None:
+    """Marca, instantâneo pendente e última execução de cada tabela."""
+    engine = make_engine(get_settings().database_url)
+    try:
+        with engine.connect() as conn:
+            states = {name: read_state(conn, name) for name in TABLES}
+    finally:
+        engine.dispose()
+    typer.echo(f"{'tabela':<22}{'marca':<40}{'pending':<16}{'last_run_at':<28}{'linhas':>10}")
+    for name, st in states.items():
+        pending = f"id<={st.pending.max_id}" if st.pending else "-"
+        last = st.last_run_at.isoformat() if st.last_run_at else "-"
+        typer.echo(
+            f"{name:<22}{_mark(st.watermark):<40}{pending:<16}{last:<28}{st.rows_synced:>10}"
+        )
 
 
 @jobs_app.command("status")
