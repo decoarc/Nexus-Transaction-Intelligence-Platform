@@ -21,7 +21,8 @@ from nexus.transfers.service import post_transfer
 from tests.integration.factories import funded_account
 
 # `Settings()` direto: `get_settings()` é cacheado e o teste não pode fixar a configuração.
-_PROJECT = Settings().bq_project
+_SETTINGS = Settings()
+_PROJECT = _SETTINGS.bq_project
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,7 +37,8 @@ QUIET: dict[str, Any] = {"lag": timedelta(0), "quiet_db": True}
 def warehouse() -> Iterator[BigQueryWarehouse]:
     client = bigquery.Client(project=_PROJECT, location="US")
     dataset = f"nexus_test_{uuid4().hex[:8]}"
-    wh = BigQueryWarehouse(client, dataset, "US", 10_000_000_000)
+    # O teto vem da configuração: NEXUS_BQ_MAX_BYTES_BILLED=1 prova que ele chega ao BigQuery.
+    wh = BigQueryWarehouse(client, dataset, "US", _SETTINGS.bq_max_bytes_billed)
     try:
         yield wh
     finally:
