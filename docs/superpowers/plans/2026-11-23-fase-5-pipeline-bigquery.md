@@ -202,7 +202,7 @@ A CLI e o job `sync` só chamam a orquestração. Tudo que depende do GCP fica d
   Qualquer outro tipo → `TypeError`, para que uma coluna nova não passe calada.
 - **Regras do `extract`:**
   - append-only: `id > after.id` e, se `until_id` for dado, `id <= until_id`;
-  - mutáveis: comparação por tupla `(watermark) > after.as_tuple()` e `updated_at <= cutoff`;
+  - mutáveis: comparação por tupla `(colunas de spec.watermark) > (valores de after)` e `updated_at <= cutoff`;
   - ordena pela tupla da marca e lê lotes por keyset (nunca `OFFSET`);
   - para quando acaba ou ao atingir `max_rows`;
   - grava cada lote como `out_dir/<tabela>-<n>.parquet`;
