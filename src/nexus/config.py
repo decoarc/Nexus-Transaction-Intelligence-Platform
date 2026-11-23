@@ -11,6 +11,10 @@ class Settings(BaseSettings):
 
     database_url: str = "mysql+pymysql://nexus:nexus@127.0.0.1:3306/nexus"
     pii_pepper: SecretStr = Field(min_length=16)
+    bq_project: str | None = None
+    bq_dataset: str = "nexus"
+    bq_location: str = "US"
+    bq_max_bytes_billed: int = 10_000_000_000
 
 
 @lru_cache
