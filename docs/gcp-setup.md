@@ -45,7 +45,14 @@ gcloud billing budgets create \
   --threshold-rule=percent=1.0
 ```
 
-Sem filtro, o orçamento vale para a conta de cobrança inteira. Para limitá-lo ao Nexus, acrescente `--filter-projects=projects/<PROJECT_ID>`. Se o `gcloud` pedir, ative `billingbudgets.googleapis.com`; o alerta também pode ser criado no console, em Faturamento > Orçamentos e alertas.
+Sem filtro, o orçamento vale para a conta de cobrança inteira. Para limitá-lo ao Nexus, acrescente `--filter-projects=projects/<PROJECT_ID>`. Se o `gcloud` pedir, ative `billingbudgets.googleapis.com`.
+
+Num projeto recém-criado, o comando pode falhar com `USER_PROJECT_DENIED` mesmo com a API ativa. Nesse caso, crie o alerta no console, em Faturamento > Orçamentos e limites:
+- **Tipo:** somente alertas.
+- **Projetos:** só o do Nexus.
+- **Economia:** desmarque os créditos, para o alerta acompanhar o custo bruto.
+
+O valor é na moeda da conta de cobrança (uma conta em reais pede o valor em R$).
 
 ## 5. Credenciais da aplicação
 
@@ -54,6 +61,9 @@ O pipeline usa Application Default Credentials.
 ```bash
 gcloud auth application-default login
 ```
+
+- **Consentimento:** na tela do Google, marque todas as permissões. Sem a do Google Cloud (`cloud-platform`), o comando falha com "scope is required but not consented".
+- **Alcance:** as credenciais ficam num arquivo único do usuário (`%APPDATA%\gcloud\application_default_credentials.json` no Windows, `~/.config/gcloud/` no Linux e macOS), e valem para **todo** programa local que use ADC, não só para a configuração `nexus` do `gcloud`. Quem usa ADC com outra conta precisa refazer o login ao alternar. O Nexus não depende do projeto das credenciais: o projeto vem sempre de `NEXUS_BQ_PROJECT`.
 
 ## 6. Variáveis do Nexus
 
