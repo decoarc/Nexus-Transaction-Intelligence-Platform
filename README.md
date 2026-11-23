@@ -185,11 +185,15 @@ Uma cópia incremental das 8 tabelas de negócio vai para o BigQuery, para anál
 
 ```bash
 uv run nexus sync init                      # dataset e tabelas (particionadas e agrupadas)
-uv run nexus sync run                       # uma rodada em todas as tabelas
+uv run nexus sync run --lag 0 --quiet-db    # carga inicial, com as escritas paradas
+uv run nexus sync run                       # rodadas incrementais, com o banco em uso
 uv run nexus sync status                    # marca d'água de cada tabela
 uv run nexus sync verify                    # contagem e checksums MySQL × BigQuery (banco parado)
 uv run nexus jobs enqueue sync              # ou pela fila: um job por tabela
+uv run nexus sync init --recreate           # depois de `nexus seed --reset`: recria o destino
 ```
+
+A carga inicial vai sem margem porque, com a margem padrão, a marca das tabelas só de inserção só avança quando um instantâneo amadurece, e a rodada seguinte copiaria tudo de novo. Depois de `nexus seed --reset`, os ids recomeçam em 1 e o `sync_state` é apagado: o `sync run` recusa um destino com linhas e sem marca, e `nexus sync init --recreate` recria as tabelas de destino antes da nova carga (com as escritas paradas).
 
 O [guia de setup](docs/gcp-setup.md) cria o projeto GCP, o alerta de orçamento e as credenciais. Toda consulta sai com `maximum_bytes_billed`. No perfil `medium`, a carga inicial levou 5 min, as 20 transferências seguintes 30 s, e a fase toda, testes incluídos, cobrou 1,5 GiB, 0,15% da camada gratuita ([resultados](docs/results/sync.md)).
 

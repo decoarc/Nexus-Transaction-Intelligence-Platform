@@ -79,18 +79,28 @@ NEXUS_BQ_LOCATION=US
 
 ## 7. Criar o dataset e as tabelas
 
+Pare as escritas (API e workers) e faça a carga inicial sem margem:
+
 ```bash
-uv run nexus sync init          # idempotente: pode rodar de novo sem efeito
-uv run nexus sync run           # carga inicial (sem teto de linhas)
+uv run nexus sync init                      # idempotente: pode rodar de novo sem efeito
+uv run nexus sync run --lag 0 --quiet-db    # carga inicial (sem teto de linhas), banco parado
 uv run nexus sync status
+uv run nexus sync verify
 ```
 
-Para conferir o resultado, pare as escritas (API e workers) e rode:
+Com a margem padrão, a marca das tabelas só de inserção só avança quando um instantâneo amadurece (5 min depois): a carga inicial copiaria tudo, deixaria a marca em 0, e a rodada seguinte copiaria tudo de novo. Depois da carga inicial, as rodadas incrementais (`nexus sync run` ou `nexus jobs enqueue sync`) rodam com o banco em uso.
+
+### Depois de `nexus seed --reset`
+
+O reset apaga o `sync_state` e recomeça os ids em 1, então o destino guarda o conteúdo do dataset anterior sob os mesmos ids. O `sync run` recusa essas tabelas (destino com linhas e sem marca no MySQL) e sai com erro. Pare as escritas e recrie o destino:
 
 ```bash
+uv run nexus sync init --recreate           # apaga e recria as tabelas de destino e zera a marca
 uv run nexus sync run --lag 0 --quiet-db
 uv run nexus sync verify
 ```
+
+`--table` limita o `--recreate` a algumas tabelas.
 
 ## Apagar tudo
 
@@ -106,4 +116,4 @@ Ou desligar o projeto inteiro (ele fica pendente de exclusão por 30 dias, e o f
 gcloud projects delete <PROJECT_ID>
 ```
 
-Depois de apagar o dataset, a marca d'água no MySQL continua apontando para o que já foi sincronizado. Para recomeçar do zero, apague também as linhas de `sync_state` (`DELETE FROM sync_state;`) antes do próximo `nexus sync init`.
+Depois de apagar o dataset, a marca d'água no MySQL continua apontando para o que já foi sincronizado. Para recomeçar do zero sem apagar o dataset, use `nexus sync init --recreate`, que recria as tabelas de destino e zera a marca delas no `sync_state`.

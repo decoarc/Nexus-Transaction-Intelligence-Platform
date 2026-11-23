@@ -28,7 +28,7 @@ Os bytes processados vêm da saída do `nexus sync run`; os cobrados, de `INFORM
 | risk_alerts | 0 | 0,0 | 0 | 0 |
 
 - **O tempo é quase todo de load job.** Cada lote de 100 000 linhas vira um Parquet e um load job, e cada load job leva de 1 a 4 s no BigQuery mais o envio. O `transfers` teve 11 load jobs e um MERGE de 3 s; o `ledger_entries`, 20 load jobs e um MERGE de 3 s.
-- **Toda consulta cobra no mínimo 20 MiB** (10 MB por tabela lida, e o MERGE lê o destino e a staging). Por isso as tabelas pequenas aparecem com 20 MiB cobrados para poucos MB processados.
+- **Todo MERGE cobra no mínimo 20 MiB** (10 MB por tabela lida: destino e staging). Por isso as tabelas pequenas aparecem com 20 MiB cobrados para poucos MB processados.
 
 ## 2. Incremental
 
@@ -66,6 +66,8 @@ risk_alerts: ok (mysql 0/0/0/0, destino 0/0/0/0; contagem/chave/valor/updated_at
 
 A soma de valores do `ledger_entries` é 0 nos dois lados porque débitos e créditos da partida dobrada se anulam; a do `accounts` também, porque o saldo das contas de sistema compensa o dos clientes.
 
+Esta saída é da versão medida. Depois dela, o quarto termo virou `conteúdo`: nas append-only ele soma também o `created_at` em microssegundos e as FKs, em vez de 0, para acusar um destino com o conteúdo de outro dataset sob os mesmos ids ([ADR-007](../adr/007-sync-incremental-por-marca-dagua.md)). Os números das append-only acima não foram medidos de novo.
+
 ## 5. Pela fila de jobs
 
 `nexus jobs enqueue sync` criou 8 jobs (um por tabela) e `nexus worker --until-empty` processou os 8 em 9,8 s, todos `succeeded`, sem linhas novas.
@@ -82,7 +84,7 @@ Todas as consultas da fase, incluindo as 4 execuções da suíte `pytest -m bigq
 | Load jobs | 40 | 0 (gratuitos) |
 | **Total** | | **1,52 GiB, 0,15% de 1 TiB** |
 
-A camada gratuita é de 1 TiB de consulta por mês. A carga inicial do `medium` cabe ~2 500 vezes nela; o custo dominante passa a ser o piso de 20 MiB por consulta, não o volume.
+A camada gratuita é de 1 TiB de consulta por mês. A carga inicial do `medium` cabe ~3 900 vezes nela; o custo dominante passa a ser o piso de 20 MiB por MERGE, não o volume.
 
 ## O que não foi medido
 
