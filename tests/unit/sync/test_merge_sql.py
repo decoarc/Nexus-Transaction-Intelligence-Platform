@@ -48,3 +48,29 @@ def test_checksum_sql_mutable_expands_tuple() -> None:
 
 def test_checksum_sql_without_upto_has_no_where() -> None:
     assert "WHERE" not in checksum_sql(TABLES["accounts"], "nexus", None)
+
+
+def test_checksum_sql_wraps_columns_in_ifnull() -> None:
+    sql = checksum_sql(TABLES["accounts"], "nexus", None)
+    assert "CAST(IFNULL(id, 0) AS BIGNUMERIC)" in sql
+    assert "CAST(IFNULL(balance_cents, 0) AS BIGNUMERIC)" in sql
+    composite = checksum_sql(TABLES["account_devices"], "nexus", None)
+    assert "CAST(IFNULL(account_id, 0) + IFNULL(device_id, 0) AS BIGNUMERIC)" in composite
+
+
+def test_merge_sql_qualify_has_where_true() -> None:
+    sql = merge_sql(TABLES["accounts"], "nexus", "_staging_accounts_x")
+    assert "FROM `nexus._staging_accounts_x` WHERE TRUE QUALIFY ROW_NUMBER()" in sql
+
+
+def test_checksum_sql_pins_full_three_column_tuple() -> None:
+    from datetime import datetime
+
+    sql = checksum_sql(
+        TABLES["account_devices"], "nexus", Watermark(datetime(2026, 1, 2, 3, 4, 5, 6), 7, 8)
+    )
+    ts = "TIMESTAMP '2026-01-02 03:04:05.000006+00'"
+    assert sql.endswith(
+        f"WHERE updated_at < {ts} OR (updated_at = {ts} AND "
+        "(account_id < 7 OR (account_id = 7 AND (device_id <= 8))))"
+    )

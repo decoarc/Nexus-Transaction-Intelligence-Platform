@@ -79,7 +79,7 @@ def merge_sql(spec: SyncTable, dataset: str, staging: str) -> str:
     on = " AND ".join(f"T.{c} = S.{c}" for c in spec.key)
     sql = (
         f"MERGE `{dataset}.{spec.name}` T\n"
-        f"USING (SELECT * FROM `{dataset}.{staging}` "
+        f"USING (SELECT * FROM `{dataset}.{staging}` WHERE TRUE "
         f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY {order}) = 1) S\n"
         f"ON {on}\n"
         "WHEN NOT MATCHED THEN INSERT ROW"
@@ -94,9 +94,14 @@ def _sum(expr: str) -> str:
     return f"IFNULL(SUM(CAST({expr} AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC))"
 
 
+def _total(columns: Sequence[str]) -> str:
+    """Soma das colunas da linha; NULL conta como 0, como no warehouse em memória."""
+    return " + ".join(f"IFNULL({c}, 0)" for c in columns)
+
+
 def checksum_sql(spec: SyncTable, dataset: str, upto: Watermark | None) -> str:
-    key_sum = _sum(" + ".join(spec.key))
-    money_sum = _sum(" + ".join(spec.money)) if spec.money else "CAST(0 AS BIGNUMERIC)"
+    key_sum = _sum(_total(spec.key))
+    money_sum = _sum(_total(spec.money)) if spec.money else "CAST(0 AS BIGNUMERIC)"
     updated_sum = (
         _sum("UNIX_MICROS(updated_at)") if spec.kind is Kind.MUTABLE else "CAST(0 AS BIGNUMERIC)"
     )

@@ -119,3 +119,21 @@ def test_checksum_append_upto_id(tmp_path: Path) -> None:
     wh.merge(spec, _load(wh, spec, tmp_path, [_transfer(1, 10), _transfer(5, 20)], "a"))
     c = wh.checksum(spec, Watermark(None, 3))
     assert (c.count, c.key_sum, c.money_sum, c.updated_sum) == (1, 1, 10, 0)
+
+
+def test_checksum_mutable_tie_on_updated_at_uses_id_tiebreak(tmp_path: Path) -> None:
+    spec = TABLES["account_devices"]
+    wh = InMemoryWarehouse()
+    wh.ensure_tables([spec])
+    ts = T0.replace(minute=5)
+    rows = [
+        {"account_id": 1, "device_id": 1, "updated_at": ts},
+        {"account_id": 1, "device_id": 2, "updated_at": ts},
+        {"account_id": 1, "device_id": 3, "updated_at": ts},
+        {"account_id": 2, "device_id": 1, "updated_at": ts},
+    ]
+    wh.merge(spec, _load(wh, spec, tmp_path, rows, "a"))
+    naive = datetime(2026, 1, 1, 0, 5)
+    c = wh.checksum(spec, Watermark(naive, 1, 2))
+    assert (c.count, c.key_sum) == (2, 5)  # (1,1) e (1,2) entram; (1,3) e (2,1) não
+    assert c.updated_sum == 2 * int(ts.timestamp()) * 1_000_000
