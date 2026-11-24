@@ -12,7 +12,7 @@ partir das configurações (o projeto vem apenas de `NEXUS_BQ_PROJECT`).
 import random
 import statistics
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Protocol
 
@@ -33,6 +33,7 @@ from nexus.risk.detect import data_period
 from nexus.risk.model import Period
 from nexus.sync.bigquery import MissingProjectError, make_bq_client, make_warehouse
 from nexus.sync.catalog import TABLES
+from nexus.sync.state import read_state
 from nexus.sync.verify import verify_table
 from nexus.sync.warehouse import Warehouse
 
@@ -86,12 +87,24 @@ def preflight(ctx: BenchContext, warehouse: Warehouse, profile: str = PROFILE) -
     with ctx.engine.connect() as conn:
         found = int(conn.scalar(text("SELECT COUNT(*) FROM customers")) or 0)
         if found != expected:
-            problems.append(
+            # Perfil errado: recusa já, sem tocar o BigQuery.
+            return [
                 f"customers tem {found} clientes; o perfil {profile} tem {expected} "
                 f"(carregue o perfil {profile})"
+            ]
+        if not _open_alerts(conn, ("circular_transfer",), 1):
+            problems.append("não há alerta circular_transfer aberto (rode nexus detect)")
+        if not _open_alerts(conn, ("shared_device", "shared_identifier"), 1):
+            problems.append(
+                "não há alerta shared_device/shared_identifier aberto (rode nexus detect)"
             )
-        circular = _open_alerts(conn, ("circular_transfer",), 1)
-        sharing = _open_alerts(conn, ("shared_device", "shared_identifier"), 1)
+        for name in CHECKED_TABLES:
+            if not conn.scalar(text(f"SELECT EXISTS (SELECT 1 FROM `{name}`)")):
+                problems.append(f"a tabela {name} está vazia no MySQL")
+            if not read_state(conn, name).stored:
+                problems.append(f"a tabela {name} nunca foi sincronizada (rode nexus sync run)")
+    if problems:
+        return problems
     for name in CHECKED_TABLES:
         try:
             result = verify_table(ctx.engine, warehouse, TABLES[name])
@@ -103,10 +116,6 @@ def preflight(ctx: BenchContext, warehouse: Warehouse, profile: str = PROFILE) -
                 f"sync verify falhou em {name}: mysql {result.mysql} ≠ warehouse "
                 f"{result.warehouse} (rode nexus sync run)"
             )
-    if not circular:
-        problems.append("não há alerta circular_transfer aberto (rode nexus detect)")
-    if not sharing:
-        problems.append("não há alerta shared_device/shared_identifier aberto (rode nexus detect)")
     return problems
 
 
@@ -202,8 +211,12 @@ def _failure(result: QueryResult) -> str:
     return f"erro: {str(result.error)[:_ERROR_WIDTH]}"
 
 
-def _seconds(values: Sequence[float]) -> str:
-    return f"{statistics.median(values):.3f}" if values else "—"
+def _seconds(values: Sequence[float], expected: int) -> str:
+    """Mediana; com menos amostras que o pedido, mostra quantas valeram (ex.: "1.230 (3 de 5)")."""
+    if not values:
+        return "—"
+    text_ = f"{statistics.median(values):.3f}"
+    return text_ if len(values) >= expected else f"{text_} ({len(values)} de {expected})"
 
 
 def _measure_mysql(
@@ -218,7 +231,7 @@ def _measure_mysql(
         again = run_mysql(sql_engine, sql, params)
         if again.ok:
             samples.append(again.seconds)
-    return first, _seconds(samples)
+    return first, _seconds(samples, repeat)
 
 
 def _measure_bq(
@@ -240,6 +253,10 @@ def _measure_bq(
         if not guard.allow(estimate):
             return first, jobs, walls, True
         result = gq.run(gql, params)
+        if not result.ok:
+            # Job estourado ou cancelado pode ser cobrado sem o cliente saber quanto: nunca menos
+            # que a estimativa.
+            result = replace(result, bytes_billed=max(result.bytes_billed, estimate))
         guard.spend(result.bytes_billed)
         if first is None:
             first = result
@@ -280,7 +297,8 @@ def _run_cell(
         cell.processed = str(bq_first.bytes_processed)
         cell.billed = str(bq_first.bytes_billed)
         if bq_first.ok:
-            cell.bq_job, cell.bq_wall = _seconds(jobs), _seconds(walls)
+            cell.bq_job = _seconds(jobs, ctx.repeat)
+            cell.bq_wall = _seconds(walls, ctx.repeat)
         else:
             cell.bq_job = cell.bq_wall = _failure(bq_first)
         cmp = compare(question, mysql_first, bq_first)
@@ -350,11 +368,17 @@ _HEADERS = [
 _QUESTIONS = (Question.Q1, Question.Q2, Question.Q3, Question.Q4)
 
 
+def _rendered(question: Question, engine: GraphEngine) -> QueryText:
+    """O texto como vai ao executor (Q4 em GQL com `depth = 4`), para contar e mostrar."""
+    query = load_query(question, engine)
+    return replace(query, text=render(query, {"depth": Q4_DEPTH}))
+
+
 def _legibility_section() -> str:
     rows: list[list[str]] = []
     for question in _QUESTIONS:
         for engine in (GraphEngine.MYSQL, GraphEngine.BIGQUERY):
-            m = legibility(load_query(question, engine).text)
+            m = legibility(_rendered(question, engine).text)
             rows.append(
                 [
                     question.value.upper(),
@@ -391,8 +415,10 @@ def _texts_section() -> str:
     blocks: list[str] = []
     for question in _QUESTIONS:
         for engine, lang in ((GraphEngine.BIGQUERY, "sql"), (GraphEngine.MYSQL, "sql")):
-            q: QueryText = load_query(question, engine)
+            q = _rendered(question, engine)
             label = "GQL" if engine is GraphEngine.BIGQUERY else "SQL"
+            if question is Question.Q4 and engine is GraphEngine.BIGQUERY:
+                label += f" (depth = {Q4_DEPTH})"
             blocks.append(
                 f"#### {question.value.upper()} — {label}\n\n```{lang}\n{q.text.rstrip()}\n```"
             )

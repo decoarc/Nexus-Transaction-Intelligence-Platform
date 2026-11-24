@@ -22,6 +22,15 @@ class FakeJob:
         self.total_bytes_processed = 1000
         self.total_bytes_billed = 10_485_760
         self.result_timeout: float | None = None
+        self.cancelled = False
+        self.reloaded = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def reload(self) -> None:
+        self.reloaded = True
+        self.total_bytes_billed = 999
 
     def result(self, timeout: float | None = None) -> list[dict[str, Any]]:
         self.result_timeout = timeout
@@ -124,6 +133,14 @@ def test_bytes_limit_becomes_result() -> None:
 )
 def test_timeout_becomes_result(exc: Exception) -> None:
     assert _gq(FakeClient(error=exc), 1).run("SELECT 1", {}).error == "timeout"
+
+
+def test_timeout_cancels_and_reloads_before_reading_bytes() -> None:
+    client = FakeClient(error=FutureTimeoutError())
+    r = _gq(client, 1).run("SELECT 1", {})
+    job = client.last_job
+    assert job is not None and job.cancelled and job.reloaded
+    assert r.bytes_billed == 999
 
 
 def test_other_api_error_becomes_message() -> None:

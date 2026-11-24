@@ -1,5 +1,6 @@
 """Executor BigQuery do grafo: teto de bytes, sem cache e com timeout."""
 
+import contextlib
 import time
 from collections.abc import Mapping
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -58,6 +59,15 @@ def _classify(exc: BaseException) -> str:
     return str(exc)
 
 
+def _settle(job: Any) -> None:
+    """Melhor esforço: cancela o job e relê as estatísticas, pois um job estourado é cobrado."""
+    if job is None:
+        return
+    for step in (job.cancel, job.reload):
+        with contextlib.suppress(Exception):  # o erro original é o que importa
+            step()
+
+
 class GraphBigQuery:
     def __init__(
         self,
@@ -94,6 +104,7 @@ class GraphBigQuery:
             job = self.client.query(text, job_config=self._config(params))
             rows = [dict(r) for r in job.result(timeout=self.timeout_s)]
         except (GoogleAPICallError, FutureTimeoutError) as exc:
+            _settle(job)
             return QueryResult(
                 rows=[],
                 seconds=time.perf_counter() - start,

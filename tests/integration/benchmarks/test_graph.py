@@ -2,20 +2,29 @@
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 import pytest
 from sqlalchemy import Engine
 
 from benchmarks.core import BenchContext
-from benchmarks.graph import CostGuard, preflight, q2_seeds, run_graph, windows
+from benchmarks.graph import (
+    CHECKED_TABLES,
+    CostGuard,
+    _measure_bq,
+    preflight,
+    q2_seeds,
+    run_graph,
+    windows,
+)
 from benchmarks.runner import ORDER, REGISTRY
 from nexus.graph.model import QueryResult
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Period
-from nexus.sync.catalog import SyncTable
+from nexus.sync.catalog import TABLES, SyncTable
+from nexus.sync.memory import InMemoryWarehouse
+from nexus.sync.pipeline import sync_table
 from nexus.sync.state import Watermark
 from nexus.sync.verify import mysql_checksum
 from nexus.sync.warehouse import Checksum, Warehouse
@@ -77,18 +86,43 @@ def detected_ctx(bench_ctx: BenchContext) -> BenchContext:
     return replace(bench_ctx, repeat=1)
 
 
-def test_preflight_refuses_wrong_profile(detected_ctx: BenchContext) -> None:
-    problems = preflight(
-        detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine))
-    )  # perfil medium
+@pytest.fixture
+def synced(detected_ctx: BenchContext) -> Warehouse:
+    """Alertas detectados e as sete tabelas sincronizadas num warehouse em memória."""
+    warehouse = InMemoryWarehouse()
+    specs = [TABLES[n] for n in CHECKED_TABLES]
+    warehouse.ensure_tables(specs)
+    for spec in specs:
+        sync_table(detected_ctx.engine, warehouse, spec, lag=timedelta(0), quiet_db=True)
+    return as_warehouse(warehouse)
+
+
+def test_preflight_refuses_wrong_profile(detected_ctx: BenchContext, synced: Warehouse) -> None:
+    problems = preflight(detected_ctx, synced)  # perfil medium
     assert any("medium" in p for p in problems)
 
 
-def test_preflight_accepts_loaded_synced_profile(detected_ctx: BenchContext) -> None:
-    assert preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny") == []
+def test_preflight_accepts_loaded_synced_profile(
+    detected_ctx: BenchContext, synced: Warehouse
+) -> None:
+    assert preflight(detected_ctx, synced, "tiny") == []
 
 
-def test_preflight_refuses_unsynced(detected_ctx: BenchContext) -> None:
+def test_preflight_refuses_never_synced_tables(detected_ctx: BenchContext) -> None:
+    # Warehouse espelho perfeito, mas sem nenhuma marca em sync_state: verify_table passaria.
+    problems = preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny")
+    assert any("transfers" in p and "nunca foi sincronizada" in p for p in problems)
+
+
+def test_wrong_profile_does_not_touch_warehouse(detected_ctx: BenchContext) -> None:
+    class Boom:
+        def checksum(self, spec: SyncTable, upto: Watermark | None) -> Checksum:
+            raise AssertionError("o warehouse não deveria ser consultado")
+
+    assert preflight(detected_ctx, as_warehouse(Boom()))
+
+
+def test_preflight_refuses_unsynced(detected_ctx: BenchContext, synced: Warehouse) -> None:
     problems = preflight(detected_ctx, as_warehouse(StaleWarehouse()), "tiny")
     assert any("transfers" in p and "sync verify" in p for p in problems)
 
@@ -123,29 +157,30 @@ def test_cost_guard_stops_before_budget() -> None:
     assert not g.allow(20)
 
 
-def test_error_cell_recorded_not_raised(detected_ctx: BenchContext) -> None:
+def test_error_cell_recorded_not_raised(detected_ctx: BenchContext, synced: Warehouse) -> None:
     gq = FakeGq(error="timeout")
-    body = run_graph(
-        detected_ctx, gq, as_warehouse(MirrorWarehouse(detected_ctx.engine)), profile="tiny"
-    )
+    body = run_graph(detected_ctx, gq, synced, profile="tiny")
     assert "> 120 s" in body
     assert "sem comparação" in body
     assert gq.runs >= 40  # uma execução por célula (repeat=1), sem repetir após erro
     assert 'Células "sem comparação"' in body
 
 
-def test_other_error_is_recorded_with_message(detected_ctx: BenchContext) -> None:
-    warehouse = as_warehouse(MirrorWarehouse(detected_ctx.engine))
-    body = run_graph(detected_ctx, FakeGq(error="bytes_limit"), warehouse, profile="tiny")
+def test_other_error_is_recorded_with_message(
+    detected_ctx: BenchContext, synced: Warehouse
+) -> None:
+    body = run_graph(detected_ctx, FakeGq(error="bytes_limit"), synced, profile="tiny")
     assert "erro: bytes_limit" in body
 
 
-def test_cost_guard_stops_matrix_and_reports_where(detected_ctx: BenchContext) -> None:
+def test_cost_guard_stops_matrix_and_reports_where(
+    detected_ctx: BenchContext, synced: Warehouse
+) -> None:
     gq = FakeGq(estimate=60, billed=60)
     body = run_graph(
         detected_ctx,
         gq,
-        as_warehouse(MirrorWarehouse(detected_ctx.engine)),
+        synced,
         profile="tiny",
         budget_bytes=100,
     )
@@ -154,16 +189,35 @@ def test_cost_guard_stops_matrix_and_reports_where(detected_ctx: BenchContext) -
     assert "Q1 / 2 / 7 dias" in body
 
 
-def test_report_sections_and_totals(detected_ctx: BenchContext, tmp_path: Path) -> None:
+def test_report_sections_and_totals(detected_ctx: BenchContext, synced: Warehouse) -> None:
     gq = FakeGq(billed=7)
-    body = run_graph(
-        detected_ctx, gq, as_warehouse(MirrorWarehouse(detected_ctx.engine)), profile="tiny"
-    )
+    body = run_graph(detected_ctx, gq, synced, profile="tiny")
     for heading in ("Legibilidade", "Q1 e Q2", "Q3", "Totais", "Texto das consultas"):
         assert heading in body
     assert f"| Bytes cobrados (BigQuery) | {gq.runs * 7} " in body
     assert "```sql" in body
     assert "WITH RECURSIVE" in body
+
+
+def test_failed_bq_run_spends_at_least_the_estimate() -> None:
+    guard = CostGuard(1000)
+    gq = FakeGq(error="timeout", estimate=300)
+    first, _, _, refused = _measure_bq(gq, guard, "q", {}, 3)
+    assert first is not None and first.bytes_billed == 300
+    assert guard.spent == 300 and not refused and gq.runs == 1
+
+
+def test_partial_repeats_show_sample_count() -> None:
+    from benchmarks.graph import _seconds
+
+    assert _seconds([1.0, 2.0, 3.0], 5) == "2.000 (3 de 5)"
+    assert _seconds([1.0], 1) == "1.000"
+
+
+def test_q4_gql_text_is_rendered(detected_ctx: BenchContext, synced: Warehouse) -> None:
+    body = run_graph(detected_ctx, FakeGq(), synced, profile="tiny")
+    assert "GQL (depth = 4)" in body
+    assert "{max_edges}" not in body
 
 
 def test_graph_not_in_all() -> None:
