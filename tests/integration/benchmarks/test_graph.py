@@ -119,7 +119,7 @@ def test_preflight_refuses_zeroed_sync_state(detected_ctx: BenchContext) -> None
         for name in CHECKED_TABLES:
             claim_state(conn, name)  # primeira carga interrompida: marca zerada
     problems = preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny")
-    for name in ("transfers", "accounts", "account_devices"):
+    for name in CHECKED_TABLES:
         assert any(name in p and "nunca foi sincronizada" in p for p in problems)
 
 
@@ -170,6 +170,7 @@ def test_error_cell_recorded_not_raised(detected_ctx: BenchContext, synced: Ware
     gq = FakeGq(error="timeout")
     body = run_graph(detected_ctx, gq, synced, profile="tiny")
     assert "> 120 s" in body
+    assert "max(bytes cobrados reportados, estimativa do dry run)" in body
     assert "sem comparação" in body
     assert gq.runs >= 40  # uma execução por célula (repeat=1), sem repetir após erro
     assert 'Células "sem comparação"' in body

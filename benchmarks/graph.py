@@ -456,6 +456,8 @@ def _report(grid: Matrix, local: Matrix, guard: CostGuard, seeds: list[int]) -> 
                 ["Células medidas", str(len(cells))],
             ],
         )
+        + "\n\nCélulas BigQuery que falharam (timeout, teto de bytes ou erro) entram no total "
+        "como max(bytes cobrados reportados, estimativa do dry run)."
     )
     parts.append("### 5. Texto das consultas\n\n" + _texts_section())
     return "\n\n".join(parts)
