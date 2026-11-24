@@ -140,7 +140,7 @@ class BigQueryWarehouse:
         )
 
 
-def make_warehouse(settings: Settings) -> Warehouse:
+def make_bq_client(settings: Settings) -> "bigquery.Client":
     """O projeto vem só de `NEXUS_BQ_PROJECT`; nunca do projeto padrão do gcloud."""
     if not settings.bq_project:
         raise MissingProjectError(
@@ -149,7 +149,13 @@ def make_warehouse(settings: Settings) -> Warehouse:
         )
     from google.cloud import bigquery
 
-    client = bigquery.Client(project=settings.bq_project, location=settings.bq_location)
+    return bigquery.Client(project=settings.bq_project, location=settings.bq_location)
+
+
+def make_warehouse(settings: Settings) -> Warehouse:
     return BigQueryWarehouse(
-        client, settings.bq_dataset, settings.bq_location, settings.bq_max_bytes_billed
+        make_bq_client(settings),
+        settings.bq_dataset,
+        settings.bq_location,
+        settings.bq_max_bytes_billed,
     )
