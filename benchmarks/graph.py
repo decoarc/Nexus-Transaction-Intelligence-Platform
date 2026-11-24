@@ -32,7 +32,7 @@ from nexus.graph.queries import QueryText, load_query, render
 from nexus.risk.detect import data_period
 from nexus.risk.model import Period
 from nexus.sync.bigquery import MissingProjectError, make_bq_client, make_warehouse
-from nexus.sync.catalog import TABLES
+from nexus.sync.catalog import TABLES, Kind
 from nexus.sync.state import read_state
 from nexus.sync.verify import verify_table
 from nexus.sync.warehouse import Warehouse
@@ -101,7 +101,10 @@ def preflight(ctx: BenchContext, warehouse: Warehouse, profile: str = PROFILE) -
         for name in CHECKED_TABLES:
             if not conn.scalar(text(f"SELECT EXISTS (SELECT 1 FROM `{name}`)")):
                 problems.append(f"a tabela {name} está vazia no MySQL")
-            if not read_state(conn, name).stored:
+            mark = read_state(conn, name).watermark
+            # Uma linha zerada (claim_state de uma primeira carga interrompida) não vale.
+            progressed = mark.id > 0 if TABLES[name].kind is Kind.APPEND else mark.updated_at
+            if not progressed:
                 problems.append(f"a tabela {name} nunca foi sincronizada (rode nexus sync run)")
     if problems:
         return problems

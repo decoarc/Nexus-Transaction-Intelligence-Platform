@@ -25,7 +25,7 @@ from nexus.risk.model import Period
 from nexus.sync.catalog import TABLES, SyncTable
 from nexus.sync.memory import InMemoryWarehouse
 from nexus.sync.pipeline import sync_table
-from nexus.sync.state import Watermark
+from nexus.sync.state import Watermark, claim_state
 from nexus.sync.verify import mysql_checksum
 from nexus.sync.warehouse import Checksum, Warehouse
 
@@ -112,6 +112,15 @@ def test_preflight_refuses_never_synced_tables(detected_ctx: BenchContext) -> No
     # Warehouse espelho perfeito, mas sem nenhuma marca em sync_state: verify_table passaria.
     problems = preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny")
     assert any("transfers" in p and "nunca foi sincronizada" in p for p in problems)
+
+
+def test_preflight_refuses_zeroed_sync_state(detected_ctx: BenchContext) -> None:
+    with detected_ctx.engine.begin() as conn:
+        for name in CHECKED_TABLES:
+            claim_state(conn, name)  # primeira carga interrompida: marca zerada
+    problems = preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny")
+    for name in ("transfers", "accounts", "account_devices"):
+        assert any(name in p and "nunca foi sincronizada" in p for p in problems)
 
 
 def test_wrong_profile_does_not_touch_warehouse(detected_ctx: BenchContext) -> None:
@@ -218,6 +227,7 @@ def test_q4_gql_text_is_rendered(detected_ctx: BenchContext, synced: Warehouse) 
     body = run_graph(detected_ctx, FakeGq(), synced, profile="tiny")
     assert "GQL (depth = 4)" in body
     assert "{max_edges}" not in body
+    assert "{1, 12}" in body  # 3 arestas por ligação x profundidade 4
 
 
 def test_graph_not_in_all() -> None:
