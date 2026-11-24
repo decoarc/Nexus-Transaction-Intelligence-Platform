@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -132,3 +134,9 @@ def test_other_api_error_becomes_message() -> None:
 def test_make_bq_client_requires_project() -> None:
     with pytest.raises(MissingProjectError):
         make_bq_client(Settings(pii_pepper="x" * 16, bq_project=None))
+
+
+def test_import_does_not_need_google() -> None:
+    code = "import sys; sys.modules['google'] = None; import nexus.graph.bq"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

@@ -6,11 +6,10 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from google.api_core.exceptions import GoogleAPICallError
-
 from nexus.graph.model import QueryResult
 
 if TYPE_CHECKING:
+    from google.api_core.exceptions import GoogleAPICallError
     from google.cloud import bigquery
 
 _TIMEOUT_REASONS = {"timeout", "jobTimeout"}
@@ -41,12 +40,14 @@ def to_query_parameters(
     return out
 
 
-def _reasons(exc: GoogleAPICallError) -> set[str]:
+def _reasons(exc: "GoogleAPICallError") -> set[str]:
     return {str(e.get("reason")) for e in (exc.errors or []) if hasattr(e, "get")}
 
 
 def _classify(exc: BaseException) -> str:
-    if isinstance(exc, FutureTimeoutError | TimeoutError):
+    from google.api_core.exceptions import GoogleAPICallError
+
+    if isinstance(exc, FutureTimeoutError):
         return "timeout"
     if isinstance(exc, GoogleAPICallError):
         reasons = _reasons(exc)
@@ -85,12 +86,14 @@ class GraphBigQuery:
         )
 
     def run(self, text: str, params: Mapping[str, Any]) -> QueryResult:
+        from google.api_core.exceptions import GoogleAPICallError
+
         start = time.perf_counter()
         job: Any = None
         try:
             job = self.client.query(text, job_config=self._config(params))
             rows = [dict(r) for r in job.result(timeout=self.timeout_s)]
-        except (GoogleAPICallError, FutureTimeoutError, TimeoutError) as exc:
+        except (GoogleAPICallError, FutureTimeoutError) as exc:
             return QueryResult(
                 rows=[],
                 seconds=time.perf_counter() - start,
