@@ -34,6 +34,8 @@ def build_params(
     period: Period,
 ) -> dict[str, Any]:
     """Aplica os padrões do contrato; parâmetro obrigatório ausente vira `ValueError`."""
+    if depth is not None and depth < 1:
+        raise ValueError("--depth deve ser pelo menos 1")
     window_start = start if start is not None else period.start
     window_end = end if end is not None else period.end
     params: dict[str, Any] = {"sys": SYSTEM_ACCOUNT_ID}

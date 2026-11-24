@@ -63,3 +63,9 @@ def test_q3_q4_defaults_and_account_required(question: Question, key: str, defau
     params = _build(question, account_id=9)
     assert params[key] == default and params["account_id"] == 9 and params["sys"] == 1
     assert _build(question, account_id=9, depth=1)[key] == 1
+
+
+@pytest.mark.parametrize("question", list(Question))
+def test_depth_must_be_positive(question: Question) -> None:
+    with pytest.raises(ValueError, match="--depth"):
+        _build(question, depth=0, seeds=[2], account_id=9)

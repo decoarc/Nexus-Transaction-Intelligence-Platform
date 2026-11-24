@@ -565,36 +565,39 @@ def graph_query(
             raise typer.Exit(1) from exc
         gq = GraphBigQuery(client, settings.bq_dataset, settings.bq_max_bytes_billed)
     sql_engine = make_engine(settings.database_url)
-    with sql_engine.connect() as conn:
-        period = data_period(conn)
     try:
-        params = build_params(
-            question,
-            start=start,
-            end=end,
-            depth=depth,
-            seeds=seed,
-            account_id=account,
-            period=period,
-        )
-        gql_text = render(load_query(question, GraphEngine.BIGQUERY), params) if run_bq else ""
-    except ValueError as exc:
-        typer.echo(f"erro: {exc}", err=True)
-        raise typer.Exit(1) from exc
+        with sql_engine.connect() as conn:
+            period = data_period(conn)
+        try:
+            params = build_params(
+                question,
+                start=start,
+                end=end,
+                depth=depth,
+                seeds=seed,
+                account_id=account,
+                period=period,
+            )
+            gql_text = render(load_query(question, GraphEngine.BIGQUERY), params) if run_bq else ""
+        except ValueError as exc:
+            typer.echo(f"erro: {exc}", err=True)
+            raise typer.Exit(1) from exc
 
-    mysql_result: QueryResult | None = None
-    bq_result: QueryResult | None = None
-    if run_my:
-        sql_text = render(load_query(question, GraphEngine.MYSQL), params)
-        mysql_result = run_mysql(sql_engine, sql_text, params)
-        _print_result("mysql", mysql_result)
-    if gq is not None:
-        bq_result = gq.run(gql_text, params)
-        _print_result("bigquery", bq_result)
-    if mysql_result is not None and bq_result is not None:
-        cmp = compare(question, mysql_result, bq_result)
-        if cmp.status == "diferente":
-            only = f"só mysql {cmp.only_mysql}, só bigquery {cmp.only_bigquery}"
-            typer.echo(f"comparação: diferente ({only})")
-            raise typer.Exit(1)
-        typer.echo(f"comparação: {cmp.status}")
+        mysql_result: QueryResult | None = None
+        bq_result: QueryResult | None = None
+        if run_my:
+            sql_text = render(load_query(question, GraphEngine.MYSQL), params)
+            mysql_result = run_mysql(sql_engine, sql_text, params)
+            _print_result("mysql", mysql_result)
+        if gq is not None:
+            bq_result = gq.run(gql_text, params)
+            _print_result("bigquery", bq_result)
+        if mysql_result is not None and bq_result is not None:
+            cmp = compare(question, mysql_result, bq_result)
+            if cmp.status == "diferente":
+                only = f"só mysql {cmp.only_mysql}, só bigquery {cmp.only_bigquery}"
+                typer.echo(f"comparação: diferente ({only})")
+                raise typer.Exit(1)
+            typer.echo(f"comparação: {cmp.status}")
+    finally:
+        sql_engine.dispose()
