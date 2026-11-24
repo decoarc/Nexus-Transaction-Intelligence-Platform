@@ -174,6 +174,29 @@ uv run nexus worker --until-empty               # um worker local que sai quando
 - A entrega é *pelo menos uma vez*, e os jobs são idempotentes: rodar a detecção pela fila, com 3 workers, dá exatamente os mesmos alertas que `nexus detect` sobre o período inteiro (há teste para isso).
 - Os logs do worker saem em JSON com `job_id`, `job_type`, `attempt` e `worker_id`.
 
+## Camada analítica (BigQuery)
+
+Uma cópia incremental das 8 tabelas de negócio vai para o BigQuery, para análise sem carga no banco transacional ([ADR-007](docs/adr/007-sync-incremental-por-marca-dagua.md)). É opcional: sem `NEXUS_BQ_PROJECT`, o resto do sistema roda igual.
+
+1. Cada tabela tem uma marca d'água no `sync_state` do MySQL: o último `id` (tabelas só de inserção) ou o último `(updated_at, id)` (tabelas mutáveis), sempre com uma margem de atraso (5 min) para não pular transações que ainda não fizeram commit.
+2. As linhas depois da marca saem em lotes de Parquet e sobem por load job (gratuito) para uma tabela de staging.
+3. Um `MERGE` idempotente leva a staging para a tabela final: insere o que falta e, nas mutáveis, só atualiza com `updated_at` mais novo. Repetir a rodada não duplica nada.
+4. A marca só avança depois do `MERGE`; uma falha no meio faz a próxima rodada repetir o lote.
+
+```bash
+uv run nexus sync init                      # dataset e tabelas (particionadas e agrupadas)
+uv run nexus sync run --lag 0 --quiet-db    # carga inicial, com as escritas paradas
+uv run nexus sync run                       # rodadas incrementais, com o banco em uso
+uv run nexus sync status                    # marca d'água de cada tabela
+uv run nexus sync verify                    # contagem e checksums MySQL × BigQuery (banco parado)
+uv run nexus jobs enqueue sync              # ou pela fila: um job por tabela
+uv run nexus sync init --recreate           # depois de `nexus seed --reset`: recria o destino
+```
+
+A carga inicial vai sem margem porque, com a margem padrão, a marca das tabelas só de inserção só avança quando um instantâneo amadurece, e a rodada seguinte copiaria tudo de novo. Depois de `nexus seed --reset`, os ids recomeçam em 1 e o `sync_state` é apagado: o `sync run` recusa um destino com linhas e sem marca, e `nexus sync init --recreate` recria as tabelas de destino antes da nova carga (com as escritas paradas).
+
+O [guia de setup](docs/gcp-setup.md) cria o projeto GCP, o alerta de orçamento e as credenciais. Toda consulta sai com `maximum_bytes_billed`. No perfil `medium`, a carga inicial levou 5 min, as 20 transferências seguintes 30 s, e a fase toda, testes incluídos, cobrou 1,5 GiB, 0,15% da camada gratuita ([resultados](docs/results/sync.md)).
+
 ## Benchmarks
 
 Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4 GiB: `medium` (1,06M de transferências) e `large` (10,4M). O [resumo](docs/results/benchmarks.md) traz a pergunta de cada benchmark e o comando para reproduzir, e cada relatório traz o ambiente, todas as repetições e os `EXPLAIN ANALYZE`.
@@ -202,13 +225,11 @@ uv run nexus bench index --profile medium        # um benchmark só
 | [004](docs/adr/004-idempotencia.md) | Idempotência em tabela dedicada, com hash do request |
 | [005](docs/adr/005-particionamento-x-foreign-keys.md) | Manter as foreign keys em vez de particionar por data |
 | [006](docs/adr/006-fila-em-mysql.md) | Fila em MySQL com `SKIP LOCKED` em vez de Celery/Redis |
+| [007](docs/adr/007-sync-incremental-por-marca-dagua.md) | Sincronização incremental com o BigQuery por marca d'água com margem de atraso, staging e `MERGE` |
 | [008](docs/adr/008-acesso-sincrono.md) | SQLAlchemy síncrono |
 | [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 com pepper para os dados pessoais de vínculo |
 
-O ADR-007 (sincronização incremental com o BigQuery) é da Fase 5.
-
 ## Próximas fases (opcionais)
 
-- **Fase 5:** pipeline incremental para o BigQuery (export Parquet, staging e `MERGE` idempotente, marca d'água com margem de atraso).
 - **Fase 6:** Property Graph no BigQuery, consultas GQL e o benchmark 5 (CTE recursiva × GQL na detecção de ciclos).
 - **Fase 7:** dashboard mínimo (alertas, evidências e grafo da conta) e um GIF de demonstração.

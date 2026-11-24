@@ -9,10 +9,13 @@ dependencies = [
     "alembic>=1.20.1",
     "cryptography>=50.0.2",
     "fastapi>=0.165.0",
+    "google-cloud-bigquery>=3.47.0",
+    "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.3",
     "pymysql>=1.2.4",
     "sqlalchemy>=2.0",
     "typer>=0.29.2",
+    "tzdata>=2026.6",
     "uvicorn[standard]>=0.54.0",
 ]
 
@@ -54,10 +57,17 @@ mypy_path = ["src", "."]
 module = ["testcontainers.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["pyarrow.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["integration: precisa de Docker"]
+markers = [
+    "integration: precisa de Docker",
+    "bigquery: precisa de NEXUS_BQ_PROJECT e credenciais GCP",
+]
 addopts = "-ra --strict-markers"
 
 [tool.poe.tasks]

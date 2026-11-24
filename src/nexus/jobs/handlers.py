@@ -7,15 +7,22 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import Connection, Engine, text
 
+from nexus.config import get_settings
 from nexus.db.retry import run_transaction
-from nexus.jobs.queue import enqueue_many, utc_now
+from nexus.jobs.queue import enqueue, enqueue_many, utc_now
 from nexus.jobs.worker import Handler, InvalidJobError
 from nexus.risk.catalog import sync_catalog
 from nexus.risk.detect import RULES, STATE_RULES, run_detection
 from nexus.risk.model import Period
+from nexus.sync.bigquery import MissingProjectError, make_warehouse
+from nexus.sync.catalog import TABLES
+from nexus.sync.pipeline import SyncTargetNotEmptyError, sync_table
+from nexus.sync.warehouse import Warehouse
 
 RISK_DETECTION = "risk_detection"
 PURGE_IDEMPOTENCY_KEYS = "purge_idempotency_keys"
+SYNC = "sync"
+SYNC_JOB_MAX_ROWS = 200_000
 
 PURGE_SQL = text("DELETE FROM idempotency_keys WHERE expires_at < :now ORDER BY id LIMIT :batch")
 
@@ -122,7 +129,44 @@ def _purge_idempotency_keys(engine: Engine, payload: dict[str, Any]) -> None:
     purge_expired_keys(engine, utc_now())
 
 
+def sync_jobs(tables: Sequence[str]) -> list[tuple[str, dict[str, str]]]:
+    """Um job `sync` por tabela."""
+    unknown = [t for t in tables if t not in TABLES]
+    if unknown:
+        raise ValueError(f"tabela não sincronizada: {', '.join(unknown)}")
+    return [(SYNC, {"table": t}) for t in tables]
+
+
+def _warehouse() -> Warehouse:
+    return make_warehouse(get_settings())
+
+
+def _sync(engine: Engine, payload: dict[str, Any]) -> None:
+    table = payload.get("table")
+    if set(payload) != {"table"} or not isinstance(table, str) or table not in TABLES:
+        raise InvalidJobError(f"payload de sync inválido: {payload}")
+    # Sem projeto ou com destino a recriar, repetir não muda nada: erro permanente.
+    try:
+        warehouse = _warehouse()
+    except MissingProjectError as exc:
+        raise InvalidJobError(str(exc)) from exc
+    try:
+        # Margem padrão (5 min) e nunca `quiet_db`: na fila o banco está em uso.
+        result = sync_table(engine, warehouse, TABLES[table], max_rows=SYNC_JOB_MAX_ROWS)
+    except SyncTargetNotEmptyError as exc:
+        raise InvalidJobError(str(exc)) from exc
+    if result.resume_at is not None:
+        # resume_at é o relógio do MySQL: já inclui a espera até o instantâneo amadurecer.
+        run_after = result.resume_at
+
+        def again(conn: Connection) -> None:
+            enqueue(conn, SYNC, {"table": table}, run_after=run_after)
+
+        run_transaction(engine, again)
+
+
 HANDLERS: dict[str, Handler] = {
     RISK_DETECTION: _risk_detection,
     PURGE_IDEMPOTENCY_KEYS: _purge_idempotency_keys,
+    SYNC: _sync,
 }
