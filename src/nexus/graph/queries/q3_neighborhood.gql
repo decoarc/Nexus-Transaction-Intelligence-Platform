@@ -1,0 +1,10 @@
+-- Vizinhança: o caminho mais curto até cada nó em até @hops arestas, nos dois sentidos, por
+-- TransfersTo, Owns, Uses e SharesIdentifier. A própria conta entra com distância 0.
+GRAPH nexus_graph
+MATCH ANY SHORTEST (a:Account WHERE a.id = @account_id)
+      -[e:TransfersTo|Owns|Uses|SharesIdentifier]-{1, @hops}(x)
+WHERE x <> a
+RETURN LABELS(x)[OFFSET(0)] AS node_type, x.id AS node_id, ARRAY_LENGTH(e) AS distance
+UNION ALL
+MATCH (a:Account WHERE a.id = @account_id)
+RETURN 'Account' AS node_type, a.id AS node_id, 0 AS distance

@@ -1,0 +1,19 @@
+-- Componente por dispositivo/identificador. O GQL do BigQuery não tem união de caminhos
+-- dentro de um quantificador, então o padrão anda por arestas Uses/Owns/SharesIdentifier e
+-- a sequência de rótulos dos nós precisa ser feita só de ligações conta-dispositivo-conta
+-- (A D A) e conta-cliente-cliente-conta (A C C A). Profundidade = número de ligações.
+-- ACYCLIC não muda o conjunto alcançado: o menor caminho válido nunca repete nó.
+-- O limite em arestas (3 por ligação) entra por str.format: 3 * depth (ver render()).
+GRAPH nexus_graph
+MATCH p = ACYCLIC (a:Account WHERE a.id = @account_id)
+          -[:Uses|Owns|SharesIdentifier]-{{1, {max_edges}}}(b:Account)
+LET kinds = ARRAY_TO_STRING(ARRAY(
+      SELECT IF(x.id = @sys AND LABELS(x)[OFFSET(0)] = 'Account', 'X',
+                SUBSTR(LABELS(x)[OFFSET(0)], 1, 1))
+      FROM UNNEST(NODES(p)) AS x WITH OFFSET AS o ORDER BY o), '')
+FILTER REGEXP_CONTAINS(kinds, r'^A(DA|CCA)+$')
+   AND LENGTH(kinds) - LENGTH(REPLACE(kinds, 'A', '')) - 1 <= @depth
+RETURN DISTINCT b.id AS account_id
+UNION DISTINCT
+MATCH (a:Account WHERE a.id = @account_id)
+RETURN a.id AS account_id

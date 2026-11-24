@@ -1,0 +1,19 @@
+-- Anel temporal: transferências posted que saem de `a` e voltam a `a`, sem repetir conta.
+-- A condição entre transferências consecutivas (cada uma depois da anterior) não cabe
+-- dentro do quantificador: é verificada depois, sobre a lista ordenada EDGES(p).
+GRAPH nexus_graph
+MATCH p = (a:Account WHERE a.id <> @sys)
+          (-[t:Transfers WHERE t.status = 'posted'
+                           AND t.created_at >= @lookback AND t.created_at < @end]->
+           (n:Account WHERE n.id <> @sys)){@min_length, @max_length}
+          (a)
+WHERE IS_SIMPLE(p)
+LET es = EDGES(p), opened_at = MIN(t.created_at), closed_at = MAX(t.created_at)
+FILTER closed_at >= @start
+   AND closed_at <= TIMESTAMP_ADD(opened_at, INTERVAL @hours HOUR)
+   AND (SELECT LOGICAL_AND(es[OFFSET(i)].created_at > es[OFFSET(i - 1)].created_at)
+        FROM UNNEST(GENERATE_ARRAY(1, ARRAY_LENGTH(es) - 1)) AS i)
+RETURN a.id AS origin, closed_at, ARRAY_LENGTH(es) AS depth,
+       ARRAY(SELECT x.id FROM UNNEST(NODES(p)) AS x WITH OFFSET AS o ORDER BY o) AS accounts,
+       ARRAY(SELECT e.id FROM UNNEST(es) AS e WITH OFFSET AS o ORDER BY o) AS transfer_ids
+ORDER BY closed_at, origin
