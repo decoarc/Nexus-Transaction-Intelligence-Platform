@@ -27,7 +27,8 @@ AS (
 ),
 reached (node_type, node_id, distance)
 AS (
-    SELECT CAST('Account' AS CHAR(16)), CAST(:account_id AS UNSIGNED), 0
+    -- só se a conta existe (como o MATCH do GQL): conta inexistente devolve nada
+    SELECT CAST('Account' AS CHAR(16)), a.id, 0 FROM accounts a WHERE a.id = :account_id
     UNION DISTINCT
     SELECT e.b_type, e.b_id, r.distance + 1
     FROM reached r

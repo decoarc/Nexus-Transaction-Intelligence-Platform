@@ -2,10 +2,14 @@
 -- dentro de um quantificador, então o padrão anda por arestas Uses/Owns/SharesIdentifier e
 -- a sequência de rótulos dos nós precisa ser feita só de ligações conta-dispositivo-conta
 -- (A D A) e conta-cliente-cliente-conta (A C C A). Profundidade = número de ligações.
--- ACYCLIC não muda o conjunto alcançado: o menor caminho válido nunca repete nó.
--- O limite em arestas (3 por ligação) entra por str.format: 3 * depth (ver render()).
+-- O caminho é WALK (o padrão): duas ligações por identificador seguidas passam duas vezes
+-- pelo cliente do meio e pela aresta Owns da conta dele (A C X A1 X C' A), e duas contas do
+-- mesmo cliente se alcançam por um parceiro (A0 C X A1 X C A0'); ACYCLIC e TRAIL perderiam
+-- essas contas, que o SQL alcança.
+-- O limite em arestas (3 por ligação) entra por render(), que aplica str.format ao arquivo
+-- INTEIRO: chaves literais do GQL precisam ser escritas dobradas ({{ e }}).
 GRAPH nexus_graph
-MATCH p = ACYCLIC (a:Account WHERE a.id = @account_id)
+MATCH p = (a:Account WHERE a.id = @account_id)
           -[:Uses|Owns|SharesIdentifier]-{{1, {max_edges}}}(b:Account)
 LET kinds = ARRAY_TO_STRING(ARRAY(
       SELECT IF(x.id = @sys AND LABELS(x)[OFFSET(0)] = 'Account', 'X',

@@ -18,7 +18,8 @@ AS (
 ),
 reached (account_id, depth)
 AS (
-    SELECT CAST(:account_id AS UNSIGNED), 0
+    -- só se a conta existe (como o MATCH do GQL): conta inexistente devolve nada
+    SELECT a.id, 0 FROM accounts a WHERE a.id = :account_id
     UNION DISTINCT
     SELECT l.b_id, r.depth + 1
     FROM reached r

@@ -217,3 +217,24 @@ def test_q4_result_has_no_duplicates(clean_db: Engine) -> None:
             rf.link_device(c, a, d, AT)
             rf.link_device(c, b, d, AT)
     assert _q4(clean_db, a, 4) == sorted([a, b])
+
+
+def test_nonexistent_account_returns_nothing(clean_db: Engine) -> None:
+    """Como o MATCH do GQL: conta que não existe não aparece nem na distância 0."""
+    assert _q3(clean_db, 999_999, 2) == set()
+    assert _q4(clean_db, 999_999, 4) == []
+
+
+def test_q4_two_identifier_links_in_a_row(clean_db: Engine) -> None:
+    """C~X por telefone e X~C' por e-mail (C e C' não compartilham): A2 só com 2 ligações; a
+    outra conta de C volta por X também com 2."""
+    with clean_db.begin() as c:
+        cc, cx, cc2 = rf.customer(c), rf.customer(c), rf.customer(c)
+        a0, a0b = rf.account(c, cc), rf.account(c, cc)
+        a1, a2 = rf.account(c, cx), rf.account(c, cc2)
+        rf.identifier(c, cc, "phone", b"\x05" * 32, AT)
+        rf.identifier(c, cx, "phone", b"\x05" * 32, AT)
+        rf.identifier(c, cx, "email", b"\x06" * 32, AT)
+        rf.identifier(c, cc2, "email", b"\x06" * 32, AT)
+    assert _q4(clean_db, a0, 1) == [a0, a1]
+    assert _q4(clean_db, a0, 2) == sorted([a0, a0b, a1, a2])
