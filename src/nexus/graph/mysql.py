@@ -33,12 +33,18 @@ def run_mysql(
         conn.execute(text(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_s * 1000)}"))
         start = time.perf_counter()
         try:
-            rows = [dict(r) for r in conn.execute(stmt, values).mappings().all()]
-        except DBAPIError as exc:
-            if not _is_timeout(exc):
-                raise
-            error = "timeout"
-        seconds = time.perf_counter() - start
-        conn.rollback()
-        conn.execute(text("SET SESSION MAX_EXECUTION_TIME = 0"))
+            try:
+                rows = [dict(r) for r in conn.execute(stmt, values).mappings().all()]
+            except DBAPIError as exc:
+                if not _is_timeout(exc):
+                    raise
+                error = "timeout"
+            seconds = time.perf_counter() - start
+        finally:
+            # A conexão volta ao pool: o teto não pode vazar, nem mesmo após erro.
+            try:
+                conn.rollback()
+                conn.execute(text("SET SESSION MAX_EXECUTION_TIME = 0"))
+            except DBAPIError:
+                conn.invalidate()  # estado da sessão incerto: descarta a conexão
     return QueryResult(rows, seconds, None, 0, 0, error)
