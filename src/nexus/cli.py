@@ -15,13 +15,15 @@ from nexus.db.invariants import check_ledger
 from nexus.db.schema import analysis_jobs
 from nexus.generator.config import config_for
 from nexus.generator.loader import DatabaseNotEmptyError, load_dataset
+from nexus.graph.bq import GraphBigQuery
+from nexus.graph.ddl import init_graph
 from nexus.jobs.handlers import HANDLERS, PURGE_IDEMPOTENCY_KEYS, enqueue_detection, sync_jobs
 from nexus.jobs.queue import enqueue, enqueue_many, utc_now
 from nexus.jobs.worker import Worker, install_signal_handlers
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Period
 from nexus.risk.report import build_report
-from nexus.sync.bigquery import MissingProjectError, make_warehouse
+from nexus.sync.bigquery import MissingProjectError, make_bq_client, make_warehouse
 from nexus.sync.catalog import TABLES, SyncTable
 from nexus.sync.pipeline import (
     SyncBusyError,
@@ -40,6 +42,8 @@ jobs_app.add_typer(enqueue_app, name="enqueue")
 app.add_typer(jobs_app, name="jobs")
 sync_app = typer.Typer(help="Sincroniza o MySQL com o BigQuery.", no_args_is_help=True)
 app.add_typer(sync_app, name="sync")
+graph_app = typer.Typer(help="Grafo de transações no BigQuery.", no_args_is_help=True)
+app.add_typer(graph_app, name="graph")
 
 
 class Profile(StrEnum):
@@ -501,3 +505,17 @@ def bench(
         engine.dispose()
     for path in paths:
         typer.echo(f"relatório escrito em {path}")
+
+
+@graph_app.command("init")
+def graph_init() -> None:
+    """Cria (ou recria) as visões e o Property Graph `nexus_graph` no dataset do sync."""
+    settings = get_settings()
+    try:
+        client = make_bq_client(settings)
+    except MissingProjectError as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    gq = GraphBigQuery(client, settings.bq_dataset, settings.bq_max_bytes_billed)
+    init_graph(gq, client.project, settings.bq_dataset)
+    typer.echo(f"grafo {client.project}.{settings.bq_dataset}.nexus_graph pronto")
