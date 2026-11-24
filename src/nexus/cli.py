@@ -16,7 +16,13 @@ from nexus.db.schema import analysis_jobs
 from nexus.generator.config import config_for
 from nexus.generator.loader import DatabaseNotEmptyError, load_dataset
 from nexus.graph.bq import GraphBigQuery
+from nexus.graph.compare import compare
 from nexus.graph.ddl import init_graph
+from nexus.graph.model import Engine as GraphEngine
+from nexus.graph.model import QueryResult, Question
+from nexus.graph.mysql import run_mysql
+from nexus.graph.params import build_params
+from nexus.graph.queries import load_query, render
 from nexus.jobs.handlers import HANDLERS, PURGE_IDEMPOTENCY_KEYS, enqueue_detection, sync_jobs
 from nexus.jobs.queue import enqueue, enqueue_many, utc_now
 from nexus.jobs.worker import Worker, install_signal_handlers
@@ -519,3 +525,76 @@ def graph_init() -> None:
     gq = GraphBigQuery(client, settings.bq_dataset, settings.bq_max_bytes_billed)
     init_graph(gq, client.project, settings.bq_dataset)
     typer.echo(f"grafo {client.project}.{settings.bq_dataset}.nexus_graph pronto")
+
+
+def _print_result(label: str, result: QueryResult) -> None:
+    if not result.ok:
+        typer.echo(f"{label}: erro: {result.error}")
+        return
+    line = f"{label}: linhas: {len(result.rows)}  segundos: {result.seconds:.3f}"
+    if label == GraphEngine.BIGQUERY.value:
+        line += (
+            f"  bytes processados: {result.bytes_processed}  bytes cobrados: {result.bytes_billed}"
+        )
+    typer.echo(line)
+
+
+@graph_app.command("query")
+def graph_query(
+    question: Annotated[Question, typer.Argument(help="Pergunta: q1, q2, q3 ou q4")],
+    engine: Annotated[str, typer.Option(help="Base: mysql, bigquery ou both")] = "both",
+    start: Annotated[datetime | None, typer.Option(help="Início da janela")] = None,
+    end: Annotated[datetime | None, typer.Option(help="Fim da janela (exclusivo)")] = None,
+    depth: Annotated[int | None, typer.Option(help="Comprimento/saltos/profundidade")] = None,
+    seed: Annotated[list[int] | None, typer.Option(help="Conta-semente (q2); repetível")] = None,
+    account: Annotated[int | None, typer.Option(help="Conta de partida (q3 e q4)")] = None,
+) -> None:
+    """Roda uma pergunta no MySQL, no BigQuery ou nos dois e compara os resultados."""
+    if engine not in {"mysql", "bigquery", "both"}:
+        typer.echo("erro: --engine deve ser mysql, bigquery ou both", err=True)
+        raise typer.Exit(2)
+    run_my = engine in {"mysql", "both"}
+    run_bq = engine in {"bigquery", "both"}
+    settings = get_settings()
+    gq: GraphBigQuery | None = None
+    if run_bq:
+        try:
+            client = make_bq_client(settings)
+        except MissingProjectError as exc:
+            typer.echo(f"erro: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        gq = GraphBigQuery(client, settings.bq_dataset, settings.bq_max_bytes_billed)
+    sql_engine = make_engine(settings.database_url)
+    with sql_engine.connect() as conn:
+        period = data_period(conn)
+    try:
+        params = build_params(
+            question,
+            start=start,
+            end=end,
+            depth=depth,
+            seeds=seed,
+            account_id=account,
+            period=period,
+        )
+        gql_text = render(load_query(question, GraphEngine.BIGQUERY), params) if run_bq else ""
+    except ValueError as exc:
+        typer.echo(f"erro: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    mysql_result: QueryResult | None = None
+    bq_result: QueryResult | None = None
+    if run_my:
+        sql_text = render(load_query(question, GraphEngine.MYSQL), params)
+        mysql_result = run_mysql(sql_engine, sql_text, params)
+        _print_result("mysql", mysql_result)
+    if gq is not None:
+        bq_result = gq.run(gql_text, params)
+        _print_result("bigquery", bq_result)
+    if mysql_result is not None and bq_result is not None:
+        cmp = compare(question, mysql_result, bq_result)
+        if cmp.status == "diferente":
+            only = f"só mysql {cmp.only_mysql}, só bigquery {cmp.only_bigquery}"
+            typer.echo(f"comparação: diferente ({only})")
+            raise typer.Exit(1)
+        typer.echo(f"comparação: {cmp.status}")
