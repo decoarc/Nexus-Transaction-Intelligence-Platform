@@ -1,0 +1,172 @@
+"""Benchmark 5 (grafo): MySQL real do Testcontainers e BigQuery falso (sem chamadas ao GCP)."""
+
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from sqlalchemy import Engine
+
+from benchmarks.core import BenchContext
+from benchmarks.graph import CostGuard, preflight, q2_seeds, run_graph, windows
+from benchmarks.runner import ORDER, REGISTRY
+from nexus.graph.model import QueryResult
+from nexus.risk.detect import data_period, run_detection
+from nexus.risk.model import Period
+from nexus.sync.catalog import SyncTable
+from nexus.sync.state import Watermark
+from nexus.sync.verify import mysql_checksum
+from nexus.sync.warehouse import Checksum, Warehouse
+
+pytestmark = pytest.mark.integration
+
+
+class MirrorWarehouse:
+    """Espelho perfeito: o checksum é o do próprio MySQL."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def checksum(self, spec: SyncTable, upto: Watermark | None) -> Checksum:
+        assert upto is not None
+        with self.engine.connect() as conn:
+            return mysql_checksum(conn, spec, upto)
+
+
+def as_warehouse(fake: object) -> Warehouse:
+    return cast(Warehouse, fake)
+
+
+class StaleWarehouse:
+    def checksum(self, spec: SyncTable, upto: Watermark | None) -> Checksum:
+        return Checksum(-1, -1, -1, -1)
+
+
+class FakeGq:
+    def __init__(
+        self,
+        *,
+        error: str | None = None,
+        estimate: int = 10,
+        billed: int = 10,
+        rows: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.error = error
+        self.estimate_bytes = estimate
+        self.billed = billed
+        self.rows = rows or []
+        self.runs = 0
+
+    def estimate(self, text: str, params: Mapping[str, Any]) -> int:
+        return self.estimate_bytes
+
+    def run(self, text: str, params: Mapping[str, Any]) -> QueryResult:
+        self.runs += 1
+        if self.error is not None:
+            return QueryResult([], 1.0, None, 0, 0, self.error)
+        return QueryResult(self.rows, 0.5, 0.25, self.billed, self.billed, None)
+
+
+@pytest.fixture
+def detected_ctx(bench_ctx: BenchContext) -> BenchContext:
+    with bench_ctx.engine.connect() as conn:
+        period = data_period(conn)
+    run_detection(bench_ctx.engine, period)
+    return replace(bench_ctx, repeat=1)
+
+
+def test_preflight_refuses_wrong_profile(detected_ctx: BenchContext) -> None:
+    problems = preflight(
+        detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine))
+    )  # perfil medium
+    assert any("medium" in p for p in problems)
+
+
+def test_preflight_accepts_loaded_synced_profile(detected_ctx: BenchContext) -> None:
+    assert preflight(detected_ctx, as_warehouse(MirrorWarehouse(detected_ctx.engine)), "tiny") == []
+
+
+def test_preflight_refuses_unsynced(detected_ctx: BenchContext) -> None:
+    problems = preflight(detected_ctx, as_warehouse(StaleWarehouse()), "tiny")
+    assert any("transfers" in p and "sync verify" in p for p in problems)
+
+
+def test_preflight_refuses_without_alerts(bench_ctx: BenchContext) -> None:
+    problems = preflight(bench_ctx, as_warehouse(MirrorWarehouse(bench_ctx.engine)), "tiny")
+    assert any("circular_transfer" in p for p in problems)
+    assert any("shared_device" in p for p in problems)
+
+
+def test_q2_seeds_stable_and_twenty(bench_ctx: BenchContext) -> None:
+    with bench_ctx.engine.connect() as conn:
+        first, second = q2_seeds(conn), q2_seeds(conn)
+    assert first == second
+    assert len(first) == 20
+    assert len(set(first)) == 20
+
+
+def test_windows_end_at_period_end() -> None:
+    period = Period(datetime(2026, 1, 1), datetime(2026, 4, 1))
+    result = windows(period)
+    assert [name for name, _ in result] == ["1 dia", "7 dias", "30 dias", "período inteiro"]
+    assert all(w.end == period.end for _, w in result)
+    assert result[-1][1] == period
+    assert result[0][1].start == datetime(2026, 3, 31)
+
+
+def test_cost_guard_stops_before_budget() -> None:
+    g = CostGuard(100)
+    g.spend(90)
+    assert g.allow(5)
+    assert not g.allow(20)
+
+
+def test_error_cell_recorded_not_raised(detected_ctx: BenchContext) -> None:
+    gq = FakeGq(error="timeout")
+    body = run_graph(
+        detected_ctx, gq, as_warehouse(MirrorWarehouse(detected_ctx.engine)), profile="tiny"
+    )
+    assert "> 120 s" in body
+    assert "sem comparação" in body
+    assert gq.runs >= 40  # uma execução por célula (repeat=1), sem repetir após erro
+    assert 'Células "sem comparação"' in body
+
+
+def test_other_error_is_recorded_with_message(detected_ctx: BenchContext) -> None:
+    warehouse = as_warehouse(MirrorWarehouse(detected_ctx.engine))
+    body = run_graph(detected_ctx, FakeGq(error="bytes_limit"), warehouse, profile="tiny")
+    assert "erro: bytes_limit" in body
+
+
+def test_cost_guard_stops_matrix_and_reports_where(detected_ctx: BenchContext) -> None:
+    gq = FakeGq(estimate=60, billed=60)
+    body = run_graph(
+        detected_ctx,
+        gq,
+        as_warehouse(MirrorWarehouse(detected_ctx.engine)),
+        profile="tiny",
+        budget_bytes=100,
+    )
+    assert gq.runs == 1  # 60 cabe; a segunda estimativa (60 + 60 > 100) para a matriz
+    assert "interrompida pelo teto de custo" in body
+    assert "Q1 / 2 / 7 dias" in body
+
+
+def test_report_sections_and_totals(detected_ctx: BenchContext, tmp_path: Path) -> None:
+    gq = FakeGq(billed=7)
+    body = run_graph(
+        detected_ctx, gq, as_warehouse(MirrorWarehouse(detected_ctx.engine)), profile="tiny"
+    )
+    for heading in ("Legibilidade", "Q1 e Q2", "Q3", "Totais", "Texto das consultas"):
+        assert heading in body
+    assert f"| Bytes cobrados (BigQuery) | {gq.runs * 7} " in body
+    assert "```sql" in body
+    assert "WITH RECURSIVE" in body
+
+
+def test_graph_not_in_all() -> None:
+    assert "graph" in REGISTRY
+    assert "graph" not in ORDER
+    assert REGISTRY["graph"].needs_profile is False
