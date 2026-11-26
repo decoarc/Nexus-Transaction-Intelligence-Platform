@@ -56,6 +56,14 @@ def _classify(exc: BaseException) -> str:
             return "bytes_limit"
         if reasons & _TIMEOUT_REASONS:
             return "timeout"
+        # job_timeout_ms vencido no servidor: HTTP 499, reason "stopped" e "timed out" na mensagem
+        for e in exc.errors or []:
+            if (
+                hasattr(e, "get")
+                and e.get("reason") == "stopped"
+                and "timed out" in str(e.get("message", "")).lower()
+            ):
+                return "timeout"
     return str(exc)
 
 

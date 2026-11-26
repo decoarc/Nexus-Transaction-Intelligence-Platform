@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from google.api_core.exceptions import BadRequest
+from google.api_core.exceptions import BadRequest, ClientError
 from google.cloud import bigquery
 
 from nexus.config import Settings
@@ -133,6 +133,24 @@ def test_bytes_limit_becomes_result() -> None:
 )
 def test_timeout_becomes_result(exc: Exception) -> None:
     assert _gq(FakeClient(error=exc), 1).run("SELECT 1", {}).error == "timeout"
+
+
+def _cancelled(message: str) -> ClientError:
+    return ClientError(  # type: ignore[no-untyped-call]
+        "499 GET https://bigquery.googleapis.com/...",
+        errors=[{"reason": "stopped", "message": message}],
+    )
+
+
+def test_server_side_job_timeout_becomes_timeout() -> None:
+    exc = _cancelled("Job execution was cancelled: Job timed out after 2 min 0 sec")
+    assert _gq(FakeClient(error=exc), 1).run("SELECT 1", {}).error == "timeout"
+
+
+def test_manual_cancellation_is_not_timeout() -> None:
+    exc = _cancelled("Job execution was cancelled: User requested cancellation")
+    r = _gq(FakeClient(error=exc), 1).run("SELECT 1", {})
+    assert r.error is not None and r.error != "timeout"
 
 
 def test_timeout_cancels_and_reloads_before_reading_bytes() -> None:
