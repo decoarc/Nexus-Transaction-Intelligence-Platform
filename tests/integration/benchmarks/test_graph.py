@@ -13,12 +13,15 @@ from benchmarks.graph import (
     CHECKED_TABLES,
     CostGuard,
     _measure_bq,
+    _measure_mysql,
+    bench_period,
     preflight,
     q2_seeds,
     run_graph,
     windows,
 )
 from benchmarks.runner import ORDER, REGISTRY
+from nexus.generator.config import config_for
 from nexus.graph.model import QueryResult
 from nexus.risk.detect import data_period, run_detection
 from nexus.risk.model import Period
@@ -28,6 +31,7 @@ from nexus.sync.pipeline import sync_table
 from nexus.sync.state import Watermark, claim_state
 from nexus.sync.verify import mysql_checksum
 from nexus.sync.warehouse import Checksum, Warehouse
+from tests.integration import risk_factories as rf
 
 pytestmark = pytest.mark.integration
 
@@ -235,3 +239,51 @@ def test_graph_not_in_all() -> None:
     assert "graph" in REGISTRY
     assert "graph" not in ORDER
     assert REGISTRY["graph"].needs_profile is False
+
+
+def test_bench_period_clips_to_profile(bench_ctx: BenchContext) -> None:
+    cfg = config_for("tiny", bench_ctx.seed, bench_ctx.pepper)
+    with bench_ctx.engine.begin() as conn:
+        first = data_period(conn).start
+        src, dst = rf.account(conn), rf.account(conn)
+        # Transferência avulsa bem depois do fim do perfil (o banco é limpo a cada teste).
+        rf.transfer(conn, src, dst, cfg.start_naive + timedelta(days=200))
+        assert data_period(conn).end > cfg.start_naive + timedelta(days=100)
+        period = bench_period(conn, "tiny", bench_ctx.seed, bench_ctx.pepper)
+    assert period.end == cfg.start_naive + timedelta(days=7)
+    assert period.start == first
+
+
+def test_bench_period_empty_raises(
+    bench_ctx: BenchContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import benchmarks.graph as graph
+
+    future = datetime(2030, 1, 1)
+    monkeypatch.setattr(graph, "data_period", lambda conn: Period(future, future))
+    with bench_ctx.engine.connect() as conn, pytest.raises(ValueError, match="período do perfil"):
+        bench_period(conn, "tiny", bench_ctx.seed, bench_ctx.pepper)
+
+
+def test_measure_mysql_only_warmup_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    import benchmarks.graph as graph
+
+    calls = 0
+
+    def fake(engine: object, sql: str, params: Mapping[str, Any]) -> QueryResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return QueryResult([], 1.5, None, 0, 0, None)
+        return QueryResult([], 120.0, None, 0, 0, "timeout")
+
+    monkeypatch.setattr(graph, "run_mysql", fake)
+    _, cell = _measure_mysql(cast(Engine, None), "q", {}, 3)
+    assert cell.startswith("1.500")
+    assert "só o aquecimento; 0 de 3" in cell
+
+
+def test_report_states_measured_period(detected_ctx: BenchContext, synced: Warehouse) -> None:
+    body = run_graph(detected_ctx, FakeGq(), synced, profile="tiny")
+    assert "Período medido: " in body
+    assert "(perfil tiny, 7 dias)" in body

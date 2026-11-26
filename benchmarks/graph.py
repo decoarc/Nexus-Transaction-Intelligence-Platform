@@ -166,6 +166,20 @@ def q2_seeds(conn: Connection) -> list[int]:
     return cycle + drawn
 
 
+def bench_period(conn: Connection, profile: str, seed: int, pepper: str) -> Period:
+    """Período medido: o do perfil gerado recortado pelos dados (ignora transferências avulsas)."""
+    cfg = config_for(profile, seed, pepper)
+    data = data_period(conn)
+    start = max(cfg.start_naive, data.start)
+    end = min(cfg.start_naive + timedelta(days=cfg.days), data.end)
+    if start >= end:
+        raise ValueError(
+            f"não há transferências no período do perfil {profile} "
+            f"({cfg.start_naive:%Y-%m-%d} + {cfg.days} dias)"
+        )
+    return Period(start, end)
+
+
 def windows(period: Period) -> list[tuple[str, Period]]:
     """1, 7 e 30 dias e o período inteiro, todos terminando em `period.end`."""
 
@@ -234,6 +248,8 @@ def _measure_mysql(
         again = run_mysql(sql_engine, sql, params)
         if again.ok:
             samples.append(again.seconds)
+    if not samples and repeat > 0:
+        return first, f"{first.seconds:.3f} (só o aquecimento; 0 de {repeat})"
     return first, _seconds(samples, repeat)
 
 
@@ -480,11 +496,15 @@ def run_graph(
         raise ValueError("benchmark graph recusado:\n- " + "\n- ".join(problems))
     guard = CostGuard(budget_bytes)
     with ctx.engine.connect() as conn:
-        period = data_period(conn)
+        period = bench_period(conn, profile, ctx.seed, ctx.pepper)
         seeds = q2_seeds(conn)
     grid, local = _measure_matrix(ctx, gq, guard, period, seeds)
     body = _report(grid, local, guard, seeds)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    days = config_for(profile, ctx.seed, ctx.pepper).days
     legend = (
+        f"Período medido: {period.start:{fmt}} a {period.end:{fmt}} (perfil {profile}, "
+        f"{days} dias); transferências fora dele não entram em Q1 e Q2. "
         "Q1 usa `min_length = max_length = profundidade`, `hours = 72` e "
         "`lookback = início − 72 h`. Tempos são medianas de `--repeat` execuções "  # noqa: RUF001
         "(MySQL: 1 aquecimento antes; BigQuery: sem aquecimento e sem cache). "
