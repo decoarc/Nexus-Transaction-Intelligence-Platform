@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from benchmarks import concurrency, index, load, pagination, partition
+from benchmarks import concurrency, graph, index, load, pagination, partition
 from benchmarks.core import (
     BenchContext,
     ensure_profile,
@@ -38,6 +38,8 @@ REGISTRY: dict[str, BenchSpec] = {
         partition.run,
     ),
     "concurrency": BenchSpec("concurrency", "concorrência", concurrency.run, dirties=True),
+    # Fora de ORDER: precisa de GCP e dos dados do medium já sincronizados (nexus bench graph).
+    "graph": BenchSpec("graph", "CTE recursiva × GQL", graph.run, needs_profile=False),  # noqa: RUF001
 }
 
 

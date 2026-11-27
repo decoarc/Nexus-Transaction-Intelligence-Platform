@@ -1,6 +1,6 @@
 # Setup do GCP para a camada analítica (BigQuery)
 
-O núcleo do Nexus, o `docker compose up`, o `poe check` e a CI **não precisam de GCP**. Este guia só vale para quem vai rodar o `nexus sync` contra o BigQuery real. Quem cria o projeto e liga o faturamento é você, porque isso exige a sua conta de cobrança.
+O núcleo do Nexus, o `docker compose up`, o `poe check` e a CI **não precisam de GCP**. Mas, com o GCP configurado, o `poe check` passa a usá-lo e a cobrar (veja o passo 6). Este guia só vale para quem vai rodar o `nexus sync` contra o BigQuery real. Quem cria o projeto e liga o faturamento é você, porque isso exige a sua conta de cobrança.
 
 > **Aviso: use um projeto só do Nexus.** O `gcloud` costuma ter um projeto ativo que é de outro trabalho. O Nexus **nunca** usa o projeto padrão do `gcloud`: o projeto vem só de `NEXUS_BQ_PROJECT`, e sem essa variável o pipeline se recusa a rodar. Mesmo assim, antes de qualquer comando, crie e ative uma configuração separada do `gcloud` para o Nexus (passo 1) e confira com `gcloud config configurations list` qual está ativa. Os comandos abaixo usam `<PROJECT_ID>` e `<BILLING_ACCOUNT_ID>`; troque pelos seus valores.
 
@@ -77,6 +77,8 @@ NEXUS_BQ_LOCATION=US
 
 `NEXUS_BQ_PROJECT` é obrigatória. `NEXUS_BQ_MAX_BYTES_BILLED` é opcional (padrão de 10 GB por consulta).
 
+> **Atenção: com `NEXUS_BQ_PROJECT` no `.env`, o `poe check` cobra.** A tarefa `test` do `poe check` roda `pytest` sem filtro, e os testes marcados `bigquery` só se pulam quando falta `NEXUS_BQ_PROJECT`. Com a variável definida, cada `poe check` roda contra o BigQuery real a suíte do sync (Fase 5) e a de equivalência do grafo (Fase 6), que carrega o `tiny` e roda cerca de 21 testes GQL (4 a 5 min). Cabe na camada gratuita, mas é cobrado. Para evitar, rode `uv run pytest -m "not bigquery"` no lugar da tarefa `test`, ou tire a variável do `.env` enquanto não usa o BigQuery.
+
 ## 7. Criar o dataset e as tabelas
 
 Pare as escritas (API e workers) e faça a carga inicial sem margem:
@@ -101,6 +103,28 @@ uv run nexus sync verify
 ```
 
 `--table` limita o `--recreate` a algumas tabelas.
+
+## 8. Grafo e benchmark 5
+
+O Property Graph `nexus_graph` e as duas visões de que ele depende (`graph_transfer_pairs` e `graph_shared_identifiers`) ficam no mesmo dataset, sobre as tabelas do sync ([ADR-010](adr/010-grafo-sobre-visoes.md)):
+
+```bash
+uv run nexus graph init                     # idempotente; rode de novo depois de `sync init --recreate`
+uv run nexus graph query q2 --engine both --seed 2960 --depth 5   # uma pergunta nas duas bases
+```
+
+Para o benchmark 5 (CTE recursiva × GQL), o banco precisa do perfil `medium` com alertas, tudo sincronizado. Deixe a API e os workers parados:
+
+```bash
+uv run nexus seed --profile medium          # se o perfil ainda não estiver carregado
+uv run nexus detect                         # alertas no período inteiro (Q3 e Q4 partem deles)
+uv run nexus sync run --lag 0 --quiet-db
+uv run nexus sync verify
+uv run nexus graph init
+uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
+```
+
+O benchmark confere o sync e a contagem do perfil antes de medir e se recusa a rodar se algo não bater. Toda consulta GQL é estimada por dry run antes de rodar, e a matriz para quando a soma passaria de 50 GiB cobrados. O `--admin-url` ajusta o buffer pool para 4 GiB, como nos outros benchmarks. Sem ele, o MySQL fica no padrão de 128 MB, lê do disco e passa do teto de 120 s em Q3. No `medium`, a rodada leva de 1 a 2 h e cobra cerca de 17 GiB. A partir de 26/04/2027, o processamento de grafo do BigQuery pode exigir a edição Enterprise, e reproduzir o benchmark pode deixar de caber no modo sob demanda.
 
 ## Apagar tudo
 

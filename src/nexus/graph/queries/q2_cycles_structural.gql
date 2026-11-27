@@ -1,0 +1,13 @@
+-- Anel estrutural: exatamente @k pares TransfersTo (já sem rejected e sem a conta de
+-- sistema) ativos na janela, saindo da semente e voltando a ela sem repetir conta.
+GRAPH nexus_graph
+MATCH p = (s:Account WHERE s.id IN UNNEST(@seeds))
+          (-[e:TransfersTo WHERE e.last_at >= @start AND e.first_at < @end]->
+           (n:Account WHERE n.id <> @sys)){@k}
+          (s)
+WHERE IS_SIMPLE(p)
+LET ns = NODES(p)
+RETURN s.id AS origin, ARRAY_LENGTH(e) AS depth,
+       ARRAY(SELECT x.id FROM UNNEST(ns) AS x WITH OFFSET AS o WHERE o < @k ORDER BY o)
+         AS accounts
+ORDER BY origin
