@@ -1,6 +1,6 @@
 # Setup do GCP para a camada analítica (BigQuery)
 
-O núcleo do Nexus, o `docker compose up`, o `poe check` e a CI **não precisam de GCP**. Este guia só vale para quem vai rodar o `nexus sync` contra o BigQuery real. Quem cria o projeto e liga o faturamento é você, porque isso exige a sua conta de cobrança.
+O núcleo do Nexus, o `docker compose up`, o `poe check` e a CI **não precisam de GCP**. Mas, com o GCP configurado, o `poe check` passa a usá-lo e a cobrar (veja o passo 6). Este guia só vale para quem vai rodar o `nexus sync` contra o BigQuery real. Quem cria o projeto e liga o faturamento é você, porque isso exige a sua conta de cobrança.
 
 > **Aviso: use um projeto só do Nexus.** O `gcloud` costuma ter um projeto ativo que é de outro trabalho. O Nexus **nunca** usa o projeto padrão do `gcloud`: o projeto vem só de `NEXUS_BQ_PROJECT`, e sem essa variável o pipeline se recusa a rodar. Mesmo assim, antes de qualquer comando, crie e ative uma configuração separada do `gcloud` para o Nexus (passo 1) e confira com `gcloud config configurations list` qual está ativa. Os comandos abaixo usam `<PROJECT_ID>` e `<BILLING_ACCOUNT_ID>`; troque pelos seus valores.
 
@@ -76,6 +76,8 @@ NEXUS_BQ_LOCATION=US
 ```
 
 `NEXUS_BQ_PROJECT` é obrigatória. `NEXUS_BQ_MAX_BYTES_BILLED` é opcional (padrão de 10 GB por consulta).
+
+> **Atenção: com `NEXUS_BQ_PROJECT` no `.env`, o `poe check` cobra.** A tarefa `test` do `poe check` roda `pytest` sem filtro, e os testes marcados `bigquery` só se pulam quando falta `NEXUS_BQ_PROJECT`. Com a variável definida, cada `poe check` roda contra o BigQuery real a suíte do sync (Fase 5) e a de equivalência do grafo (Fase 6), que carrega o `tiny` e roda cerca de 21 testes GQL (4 a 5 min). Cabe na camada gratuita, mas é cobrado. Para evitar, rode `uv run pytest -m "not bigquery"` no lugar da tarefa `test`, ou tire a variável do `.env` enquanto não usa o BigQuery.
 
 ## 7. Criar o dataset e as tabelas
 

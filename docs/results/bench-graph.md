@@ -4,33 +4,36 @@ As mesmas quatro perguntas de grafo foram feitas ao MySQL, com CTE recursiva, e 
 
 ## Conclusão
 
-**As duas bases responderam a mesma coisa.** Das 60 células, 58 terminaram nas duas bases, e todas as 58 deram conjuntos iguais, de 0 a 33.806 elementos. Nenhuma deu diferente. As 2 que não terminaram estouraram o teto de 120 s em uma das bases, uma em cada lado. É essa conferência que dá sentido aos tempos.
+**As duas bases responderam a mesma coisa.** Das 60 células, 58 terminaram nas duas bases, e todas as 58 deram conjuntos iguais, de 0 a 33.806 elementos. Nenhuma deu diferente. 17 dessas 58 deram vazio nas duas bases: 4 de Q1 e 13 de Q2, nas janelas curtas e nas profundidades sem anel. Por isso a suíte de equivalência no `tiny` exige resultado não vazio onde o `tiny` garante dados, para que "igual" não seja só dois vazios. As 2 células que não terminaram estouraram o teto de 120 s em uma das bases, uma em cada lado. É essa conferência que dá sentido aos tempos.
+
+**Base dos tempos.** A comparação usa o tempo de job do BigQuery (o que o serviço gasta na consulta) contra o tempo de parede do MySQL (do envio ao último resultado no cliente). A parede do BigQuery soma cerca de 1–1,5 s a cada job, e 2,1–2,9 s em Q3 com 3 saltos, que baixa 25–34 mil linhas. Por isso, nas células curtas, a ordem pode virar quando se compara parede com parede. A tabela diz quando isso acontece.
 
 **Nenhuma das duas vence sempre. Depende da pergunta:**
 
 | Pergunta | Quem vence | Por quê |
 | --- | --- | --- |
-| Q1, anel temporal (a regra) | **MySQL** nas janelas curtas e nas profundidades altas | Com 1 dia, o MySQL leva 0,2–0,3 s e o BigQuery 0,5–0,8 s de job, ou 1,6–2,1 s de parede. No período inteiro, o MySQL fica em 7–11 s em qualquer profundidade, porque a CTE só estende o caminho com uma transferência posterior e dentro de 72 h, e isso poda a árvore a cada passo. O GQL não tem como dizer "esta aresta depois da anterior" dentro do quantificador. Ele expande todos os caminhos simples e só filtra a ordem no tempo no fim. Até a profundidade 4, o BigQuery ainda ganha no período inteiro (0,7–2,1 s), mas sobe para 12,7 s na profundidade 5 e passa de 120 s na 6, onde o MySQL leva 10,6 s. |
-| Q2, anel estrutural | **BigQuery** | O GQL fica em 0,7–2,0 s de job em todas as profundidades e janelas. O MySQL fica em 2,2–4,2 s até a profundidade 4, mas vai a 21,7 s na profundidade 5 do período inteiro e passa de 120 s na 6. Sem a ordem no tempo para podar, a CTE carrega o caminho numa string e testa repetição com `LOCATE`, e o número de caminhos explode. |
-| Q3, vizinhança em 1–3 saltos | **BigQuery** (1,5–9x) | O BigQuery leva 1,4–9,5 s de job, crescendo com os saltos. O MySQL fica em 13–16 s, quase igual em 1, 2 ou 3 saltos, porque o custo é materializar a CTE `edges` (as transferências nos dois sentidos, as posses, os dispositivos e os identificadores, com `UNION DISTINCT`) antes do primeiro salto. |
-| Q4, componente por dispositivo e identificador | **MySQL** (~10x) | O MySQL leva 0,6–0,8 s e o BigQuery 5,4–7,5 s. O GQL do BigQuery não aceita união de padrões dentro de um quantificador, então a consulta anda até 12 arestas `Uses\|Owns\|SharesIdentifier` em modo WALK e só depois descarta, por expressão regular sobre os rótulos, os caminhos que não são cadeias de ligações. A CTE junta as ligações prontas, uma por passo. |
+| Q1, anel temporal (a regra) | Depende da janela e da profundidade. **MySQL** em 1 dia, na profundidade 6 e na 5 do período inteiro. **BigQuery** em 30 dias (prof. 2–5) e no período inteiro (prof. 2–4). Em 7 dias empata: o BigQuery vence pelo job, o MySQL pela parede. | Pelo job, o BigQuery vence 12 das 20 células; pela parede, 7. Com 1 dia, o MySQL leva 0,2–0,3 s e o BigQuery 0,5–0,8 s de job, ou 1,6–2,1 s de parede. Com 7 dias, o MySQL leva 0,8–1,0 s e o BigQuery 0,5–0,9 s de job, ou 1,6–1,9 s de parede. Com 30 dias, até a profundidade 5, o MySQL leva 2,3–3,8 s e o BigQuery 0,7–1,7 s de job, ou 1,9–2,8 s de parede; na 6, o BigQuery vai a 5,1 s e o MySQL fica em 3,2 s. No período inteiro, o MySQL fica em 7–11 s em qualquer profundidade, porque a CTE só estende o caminho com uma transferência posterior e dentro de 72 h, e isso poda a árvore a cada passo. O GQL não tem como dizer "esta aresta depois da anterior" dentro do quantificador. Ele expande todos os caminhos simples e só filtra a ordem no tempo no fim. Até a profundidade 4, o BigQuery ainda ganha no período inteiro (0,7–2,1 s de job, 2,0–3,4 s de parede), mas sobe para 12,7 s na profundidade 5 e passa de 120 s na 6, onde o MySQL leva 10,6 s. |
+| Q2, anel estrutural | **BigQuery** pelo job | O GQL fica em 0,7–2,0 s de job em todas as profundidades e janelas. O MySQL fica em 2,2–4,2 s até a profundidade 4, mas vai a 21,7 s na profundidade 5 do período inteiro e passa de 120 s na 6. Sem a ordem no tempo para podar, a CTE carrega o caminho numa string e testa repetição com `LOCATE`, e o número de caminhos explode. Pela parede, o MySQL vence 6 células curtas (profundidades 4 a 6, em 1 e 7 dias), por até 0,4 s. |
+| Q3, vizinhança em 1–3 saltos | **BigQuery** (1,5–10x) | O BigQuery leva 1,4–9,5 s de job, crescendo com os saltos. O MySQL fica em 12,6–16,1 s, quase igual em 1, 2 ou 3 saltos, porque o custo é materializar a CTE `edges` (as transferências nos dois sentidos, as posses, os dispositivos e os identificadores, com `UNION DISTINCT`) antes do primeiro salto. Pela parede, o BigQuery também vence em todas as células. |
+| Q4, componente por dispositivo e identificador | **MySQL** (8–12x) | O MySQL leva 0,6–0,8 s e o BigQuery 5,4–7,5 s. O GQL do BigQuery não aceita união de padrões dentro de um quantificador, então a consulta anda até 12 arestas `Uses\|Owns\|SharesIdentifier` em modo WALK e só depois descarta, por expressão regular sobre os rótulos, os caminhos que não são cadeias de ligações. A CTE junta as ligações prontas, uma por passo. |
 
 **Onde a GQL perde:**
-- **Quando a poda depende de comparar arestas consecutivas.** É o caso de Q1, justamente a pergunta da regra de produção. O GQL do BigQuery não tem essa condição dentro do quantificador.
+- **Quando a poda depende de comparar arestas consecutivas.** É o caso de Q1, justamente a pergunta da regra de produção, nas janelas longas com profundidade alta. O GQL do BigQuery não tem essa condição dentro do quantificador.
 - **Quando o padrão é uma união de caminhos repetida,** como em Q4.
-- **Em consultas pequenas e frequentes.** Cada consulta GQL paga cerca de 1–1,5 s de parede além do job, e a cobrança mínima de 10 MB por tabela lida deixa cada execução em 60 MiB, mesmo quando processa 1,8 MB.
+- **Em consultas pequenas e frequentes.** Cada consulta GQL paga cerca de 1–1,5 s de parede além do job (até ~3 s com resultados grandes), e a cobrança mínima de 10 MB por tabela lida deixa cada execução em 60 MiB, mesmo quando processa 1,8 MB.
 - **No contorno da linguagem, que tem custo de leitura.** Q1 filtra a ordem com `EDGES(p)` e `UNNEST`, Q4 monta uma string de rótulos e usa uma expressão regular, e o limite de arestas de Q4 entra por `render()`, porque o quantificador não aceita expressão.
 
 **Onde a GQL ganha:**
 - **Nas perguntas puramente estruturais,** Q2 e Q3, em que o MySQL não tem uma condição barata para podar.
-- **Na legibilidade:** 8–16 linhas contra 27–36, sem estado de caminho escrito à mão. Q3 é um `ANY SHORTEST` de 8 linhas, contra 36 linhas de SQL, em que só a lista de arestas leva sete `UNION DISTINCT`.
+- **Em Q1 com janela média e profundidade rasa:** 30 dias até a profundidade 5 e o período inteiro até a 4, também pela parede.
+- **Na legibilidade:** 8–16 linhas contra 27–36, sem estado de caminho escrito à mão. Q3 é um `ANY SHORTEST` de 8 linhas, contra 36 linhas de SQL, com sete `UNION DISTINCT`, seis só na lista de arestas.
 
-**Para o Nexus,** a regra `circular_transfer` fica no MySQL. Ela é Q1, e ali a CTE é tão rápida ou mais rápida, sem depender de GCP. O grafo no BigQuery serve à investigação, ou seja, vizinhança e anéis estruturais em torno de uma conta alertada, sem carga no banco transacional.
+**Para o Nexus,** a regra `circular_transfer` fica no MySQL. A regra busca anéis de 3 a 6 transferências em 72 h sobre o período detectado, então a consulta dela inclui os caminhos de 6 arestas. Na profundidade 6 do período inteiro, o MySQL leva 10,6 s e o GQL passa de 120 s. Nas profundidades rasas, o BigQuery é mais rápido, mas a regra não roda só nelas. A CTE também não depende de GCP. O grafo no BigQuery serve à investigação, ou seja, vizinhança e anéis estruturais em torno de uma conta alertada, sem carga no banco transacional.
 
-**Custo:** 17,3 GiB cobrados em cerca de 300 execuções GQL, cerca de 1,7% da camada gratuita mensal de 1 TiB, medido sob demanda em novembro de 2026. A partir de 26/04/2027, o processamento de grafo do BigQuery pode exigir a edição Enterprise ([ADR-010](../adr/010-grafo-sobre-visoes.md)).
+**Custo:** 17,3 GiB cobrados em cerca de 300 execuções GQL da matriz, cerca de 1,7% da camada gratuita mensal de 1 TiB, medido sob demanda em novembro de 2026. O total não conta as 7 conferências de checksum do preflight, cada uma limitada por `maximum_bytes_billed`. A partir de 26/04/2027, o processamento de grafo do BigQuery pode exigir a edição Enterprise ([ADR-010](../adr/010-grafo-sobre-visoes.md)).
 
 ### Ressalvas
-- **Uma máquina só:** um notebook com 22 CPUs e o MySQL no Docker Desktop, contra o BigQuery sob demanda, com slots compartilhados. Os tempos do BigQuery variam com a carga do serviço.
+- **Uma máquina só:** um notebook com 22 CPUs e 32 GB e o MySQL no Docker Desktop (o cabeçalho diz "não informada" porque a rodada não passou `NEXUS_BENCH_HOST_RAM_GB`), contra o BigQuery sob demanda, com slots compartilhados. Os tempos do BigQuery variam com a carga do serviço.
 - **O MySQL é sensível ao buffer pool.** Numa rodada descartada com o padrão de 0,12 GiB (o banco tem 626 MB), Q3 passou de 120 s em todas as contas, e Q1 no período inteiro ficou em 13–28 s. Os números acima usam 4 GiB, como os outros benchmarks.
 - **Outra rodada também foi descartada.** Nela, as janelas de 1, 7 e 30 dias terminavam em 23/11/2026, por causa de 20 transferências avulsas do teste de fumaça da Fase 5, e mediam uma cauda vazia. O benchmark agora usa o período do perfil (90 dias a partir de 01/01/2026) recortado pelos dados.
 - **A janela de Q2 é uma aproximação, a mesma nas duas bases.** Um par entra se tiver alguma transferência na janela, mas a aresta agrega o período inteiro ([ADR-010](../adr/010-grafo-sobre-visoes.md)).
@@ -41,8 +44,10 @@ As mesmas quatro perguntas de grafo foram feitas ao MySQL, com CTE recursiva, e 
 Veja [docs/gcp-setup.md](../gcp-setup.md), seção 8. Com o `medium` carregado, os alertas detectados, tudo sincronizado e `nexus graph init` feito:
 
 ```bash
-uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
+NEXUS_BENCH_HOST_RAM_GB=32 uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
 ```
+
+O benchmark só roda no perfil `medium`; outro `--profile` é recusado antes de qualquer consulta ao BigQuery.
 
 <!-- profile:medium -->
 ## Perfil medium

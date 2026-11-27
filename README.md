@@ -51,6 +51,8 @@ uv run poe seed               # gera e carrega o perfil "small"
 uv run poe check              # lint, formatação, tipos e testes
 ```
 
+Com `NEXUS_BQ_PROJECT` no `.env`, o `poe check` também roda os testes `-m bigquery` contra o BigQuery real, e eles são cobrados ([setup do GCP](docs/gcp-setup.md#6-variáveis-do-nexus)).
+
 Para volumes maiores, carregue por `LOAD DATA LOCAL INFILE`, que é ~2x mais rápido que inserts em lotes ([benchmark](docs/results/bench-load.md)):
 
 ```bash
@@ -214,7 +216,7 @@ uv run nexus graph query q3 --account 42 --depth 2        # nas duas bases, com 
 uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
 ```
 
-O benchmark 5 deu os mesmos conjuntos nas duas bases em todas as 58 células em que as duas terminaram, e nenhuma base venceu sempre. O MySQL vence a pergunta da regra (Q1), porque a CTE poda pela ordem no tempo, coisa que o GQL do BigQuery não expressa dentro do quantificador, e vence Q4. O GQL vence as perguntas puramente estruturais (Q2 e Q3), com consultas de 8 a 16 linhas contra 27 a 36. Por isso a regra fica no MySQL, e o grafo serve à investigação ([resultados](docs/results/bench-graph.md)).
+O benchmark 5 deu os mesmos conjuntos nas duas bases em todas as 58 células em que as duas terminaram, e nenhuma base venceu sempre. Os tempos comparam o job do BigQuery com a parede do MySQL; a parede do BigQuery soma cerca de 1–1,5 s. Em Q1, o BigQuery vence 12 das 20 células pelo job (7 pela parede), nas janelas de 7 e 30 dias e nas profundidades rasas do período inteiro. Mas o MySQL vence a configuração da regra: ela busca anéis de 3 a 6 transferências, e na profundidade 6 do período inteiro o MySQL leva 10,6 s contra mais de 120 s. A CTE poda pela ordem no tempo, coisa que o GQL do BigQuery não expressa dentro do quantificador. O MySQL também vence Q4. O GQL vence as perguntas puramente estruturais (Q2 e Q3), com consultas de 8 a 11 linhas contra 33 a 36. Por isso a regra fica no MySQL, e o grafo serve à investigação ([resultados](docs/results/bench-graph.md)).
 
 ## Benchmarks
 
@@ -228,8 +230,7 @@ Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4
 | [Carga em massa](docs/results/bench-load.md) | `LOAD DATA` 49 s, `executemany` em lotes 99 s, inserts individuais ~6 h (extrapolado). | `LOAD DATA` 13 min, `executemany` 20 min, inserts individuais ~74 h (extrapolado). |
 | [Concorrência](docs/results/bench-concurrency.md) | Satura em ~229 transferências/s (16 threads) e ~147/s em contas quentes. Zero deadlocks. | ~215/s e ~149/s. Zero deadlocks, ledger sem violações. |
 | [Particionamento × FKs](docs/results/bench-partition.md) | A partição vence na soma de um mês (2,3x) e no descarte (28 ms contra 8 s). No caminho transacional, empata. | Soma de um mês 4,6x mais rápida, descarte em 31 ms contra 67 s. No caminho transacional, empata. As FKs ficam ([ADR-005](docs/adr/005-particionamento-x-foreign-keys.md)). |
-
-| [CTE recursiva × GQL](docs/results/bench-graph.md) | Mesmos conjuntos nas duas bases. MySQL vence o anel temporal (10,6 s contra mais de 120 s) e o componente (0,6 s contra 6 s). GQL vence o anel estrutural e a vizinhança (1,4–9,5 s contra 13–16 s). | — |
+| [CTE recursiva × GQL](docs/results/bench-graph.md) | Mesmos conjuntos nas duas bases. MySQL vence o anel temporal na profundidade 6 (10,6 s contra mais de 120 s) e o componente (0,6 s contra 6 s). GQL vence o anel estrutural e a vizinhança (1,4–9,5 s contra 12,6–16,1 s, tempo de job do BigQuery). | — |
 
 ```bash
 uv run nexus bench all --profile medium --reset --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
