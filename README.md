@@ -197,6 +197,25 @@ A carga inicial vai sem margem porque, com a margem padrão, a marca das tabelas
 
 O [guia de setup](docs/gcp-setup.md) cria o projeto GCP, o alerta de orçamento e as credenciais. Toda consulta sai com `maximum_bytes_billed`. No perfil `medium`, a carga inicial levou 5 min, as 20 transferências seguintes 30 s, e a fase toda, testes incluídos, cobrou 1,5 GiB, 0,15% da camada gratuita ([resultados](docs/results/sync.md)).
 
+## Grafo (BigQuery Graph e GQL)
+
+Sobre as tabelas sincronizadas, um Property Graph (`nexus_graph`) liga clientes, contas e dispositivos. As transferências entram de dois jeitos: uma aresta por transferência, para a pergunta temporal, e uma por par de contas, para as estruturais ([ADR-010](docs/adr/010-grafo-sobre-visoes.md)). As mesmas quatro perguntas existem em CTE recursiva (MySQL) e em GQL, lado a lado em `src/nexus/graph/queries/`:
+
+| Pergunta | O que responde |
+| --- | --- |
+| Q1 | Anéis temporais: dinheiro que sai e volta à conta em até 72 h, a regra `circular_transfer` |
+| Q2 | Anéis estruturais de k contas que passam por contas-semente |
+| Q3 | Vizinhança de uma conta em 1 a 3 saltos, com a menor distância |
+| Q4 | Contas ligadas por dispositivo ou identificador compartilhado |
+
+```bash
+uv run nexus graph init                                   # visões e grafo (idempotente)
+uv run nexus graph query q3 --account 42 --depth 2        # nas duas bases, com conferência
+uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
+```
+
+O benchmark 5 deu os mesmos conjuntos nas duas bases em todas as 58 células em que as duas terminaram, e nenhuma base venceu sempre. O MySQL vence a pergunta da regra (Q1), porque a CTE poda pela ordem no tempo, coisa que o GQL do BigQuery não expressa dentro do quantificador, e vence Q4. O GQL vence as perguntas puramente estruturais (Q2 e Q3), com consultas de 8 a 16 linhas contra 27 a 36. Por isso a regra fica no MySQL, e o grafo serve à investigação ([resultados](docs/results/bench-graph.md)).
+
 ## Benchmarks
 
 Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4 GiB: `medium` (1,06M de transferências) e `large` (10,4M). O [resumo](docs/results/benchmarks.md) traz a pergunta de cada benchmark e o comando para reproduzir, e cada relatório traz o ambiente, todas as repetições e os `EXPLAIN ANALYZE`.
@@ -209,6 +228,8 @@ Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4
 | [Carga em massa](docs/results/bench-load.md) | `LOAD DATA` 49 s, `executemany` em lotes 99 s, inserts individuais ~6 h (extrapolado). | `LOAD DATA` 13 min, `executemany` 20 min, inserts individuais ~74 h (extrapolado). |
 | [Concorrência](docs/results/bench-concurrency.md) | Satura em ~229 transferências/s (16 threads) e ~147/s em contas quentes. Zero deadlocks. | ~215/s e ~149/s. Zero deadlocks, ledger sem violações. |
 | [Particionamento × FKs](docs/results/bench-partition.md) | A partição vence na soma de um mês (2,3x) e no descarte (28 ms contra 8 s). No caminho transacional, empata. | Soma de um mês 4,6x mais rápida, descarte em 31 ms contra 67 s. No caminho transacional, empata. As FKs ficam ([ADR-005](docs/adr/005-particionamento-x-foreign-keys.md)). |
+
+| [CTE recursiva × GQL](docs/results/bench-graph.md) | Mesmos conjuntos nas duas bases. MySQL vence o anel temporal (10,6 s contra mais de 120 s) e o componente (0,6 s contra 6 s). GQL vence o anel estrutural e a vizinhança (1,4–9,5 s contra 13–16 s). | — |
 
 ```bash
 uv run nexus bench all --profile medium --reset --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
@@ -228,8 +249,8 @@ uv run nexus bench index --profile medium        # um benchmark só
 | [007](docs/adr/007-sync-incremental-por-marca-dagua.md) | Sincronização incremental com o BigQuery por marca d'água com margem de atraso, staging e `MERGE` |
 | [008](docs/adr/008-acesso-sincrono.md) | SQLAlchemy síncrono |
 | [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 com pepper para os dados pessoais de vínculo |
+| [010](docs/adr/010-grafo-sobre-visoes.md) | Property Graph sobre visões das tabelas sincronizadas, com uma aresta por transferência e outra por par de contas |
 
 ## Próximas fases (opcionais)
 
-- **Fase 6:** Property Graph no BigQuery, consultas GQL e o benchmark 5 (CTE recursiva × GQL na detecção de ciclos).
 - **Fase 7:** dashboard mínimo (alertas, evidências e grafo da conta) e um GIF de demonstração.

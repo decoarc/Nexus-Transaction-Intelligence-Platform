@@ -102,6 +102,28 @@ uv run nexus sync verify
 
 `--table` limita o `--recreate` a algumas tabelas.
 
+## 8. Grafo e benchmark 5
+
+O Property Graph `nexus_graph` e as duas visões de que ele depende (`graph_transfer_pairs` e `graph_shared_identifiers`) ficam no mesmo dataset, sobre as tabelas do sync ([ADR-010](adr/010-grafo-sobre-visoes.md)):
+
+```bash
+uv run nexus graph init                     # idempotente; rode de novo depois de `sync init --recreate`
+uv run nexus graph query q2 --engine both --seed 2960 --depth 5   # uma pergunta nas duas bases
+```
+
+Para o benchmark 5 (CTE recursiva × GQL), o banco precisa do perfil `medium` com alertas, tudo sincronizado. Deixe a API e os workers parados:
+
+```bash
+uv run nexus seed --profile medium          # se o perfil ainda não estiver carregado
+uv run nexus detect                         # alertas no período inteiro (Q3 e Q4 partem deles)
+uv run nexus sync run --lag 0 --quiet-db
+uv run nexus sync verify
+uv run nexus graph init
+uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
+```
+
+O benchmark confere o sync e a contagem do perfil antes de medir e se recusa a rodar se algo não bater. Toda consulta GQL é estimada por dry run antes de rodar, e a matriz para quando a soma passaria de 50 GiB cobrados. O `--admin-url` ajusta o buffer pool para 4 GiB, como nos outros benchmarks. Sem ele, o MySQL fica no padrão de 128 MB, lê do disco e passa do teto de 120 s em Q3. No `medium`, a rodada leva de 1 a 2 h e cobra cerca de 17 GiB. A partir de 26/04/2027, o processamento de grafo do BigQuery pode exigir a edição Enterprise, e reproduzir o benchmark pode deixar de caber no modo sob demanda.
+
 ## Apagar tudo
 
 Só o dataset (mantém o projeto):
