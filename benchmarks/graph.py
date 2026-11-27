@@ -514,6 +514,13 @@ def run_graph(
 
 
 def run(ctx: BenchContext) -> str:
+    # A matriz e o preflight são do medium; outro perfil gravaria números do medium na seção
+    # errada do relatório. Recusa antes de criar o cliente do BigQuery.
+    if ctx.profile != PROFILE:
+        raise ValueError(
+            f"o benchmark graph só roda no perfil {PROFILE} (pedido: {ctx.profile}); "
+            f"use --profile {PROFILE}"
+        )
     settings = get_settings()
     try:
         client = make_bq_client(settings)
