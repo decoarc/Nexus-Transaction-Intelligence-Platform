@@ -5,6 +5,7 @@ Ordem `window_start DESC, id DESC`; o cursor guarda `{"k": "a", "at": <window_st
 
 from dataclasses import asdict
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Connection, and_, or_, select
@@ -19,8 +20,22 @@ from nexus.pagination import (
     naive_utc,
 )
 from nexus.risk.catalog import CATALOG
-from nexus.risk.truth import label_alerts
+from nexus.risk.truth import TruthLabel, label_alerts
 from nexus.transfers.models import Page
+
+
+def alert_out(row: Any, label: TruthLabel | None) -> AlertOut:
+    """Linha com `id, code, public_id, window_start, window_end, severity, status` e seu rótulo."""
+    return AlertOut(
+        id=row.id,
+        rule=row.code,
+        account_id=UUID(bytes=row.public_id),
+        window_start=aware_utc(row.window_start),
+        window_end=aware_utc(row.window_end),
+        severity=row.severity,
+        status=row.status,
+        ground_truth=None if label is None else GroundTruthOut(**asdict(label)),
+    )
 
 
 def list_alerts(
@@ -69,19 +84,7 @@ def list_alerts(
     rows = conn.execute(stmt).all()
     page = rows[:limit]
     labels = label_alerts(conn, [(str(row.code), int(row.account_id)) for row in page])
-    items = [
-        AlertOut(
-            id=row.id,
-            rule=row.code,
-            account_id=UUID(bytes=row.public_id),
-            window_start=aware_utc(row.window_start),
-            window_end=aware_utc(row.window_end),
-            severity=row.severity,
-            status=row.status,
-            ground_truth=None if label is None else GroundTruthOut(**asdict(label)),
-        )
-        for row, label in zip(page, labels, strict=True)
-    ]
+    items = [alert_out(row, label) for row, label in zip(page, labels, strict=True)]
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]

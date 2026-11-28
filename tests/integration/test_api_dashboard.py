@@ -9,6 +9,7 @@ from sqlalchemy import Engine, select
 from nexus.api.app import create_app
 from nexus.db import schema
 from nexus.risk.catalog import CATALOG
+from nexus.risk.model import Evidence
 from tests.integration import risk_factories as f
 from tests.integration.factories import all_pages
 from tests.integration.risk_factories import T
@@ -89,3 +90,97 @@ def test_alerts_expose_public_account_id(client: TestClient, clean_db: Engine) -
             bytes=c.scalar(select(schema.accounts.c.public_id).where(schema.accounts.c.id == a))
         )
     assert client.get("/alerts").json()["items"][0]["account_id"] == str(public)
+
+
+def test_alert_detail_ring_path_in_order(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        ring = [f.account(c) for _ in range(3)]
+        ts = [f.transfer(c, ring[i], ring[(i + 1) % 3], T + timedelta(hours=i)) for i in range(3)]
+        alert_id = f.alert_with_evidence(
+            c,
+            "circular_transfer",
+            ring[0],
+            [Evidence("path", None, {"accounts": ring, "transfers": ts})],
+            {"ring_length": 3},
+        )
+        uuids = [f.public_id(c, "accounts", a) for a in ring]
+    body = client.get(f"/alerts/{alert_id}").json()
+    path = next(e for e in body["evidence"] if e["type"] == "path")
+    assert path["accounts"] == [str(u) for u in uuids]
+    assert [t["source_account_id"] for t in path["transfers"]] == [str(u) for u in uuids]
+    assert next(e for e in body["evidence"] if e["type"] == "account")["summary"] == {
+        "ring_length": 3
+    }
+    assert body["rule_description"].startswith("Dinheiro que volta")
+
+
+def test_alert_detail_device_and_identifier_have_no_hash_or_internal_id(
+    client: TestClient, clean_db: Engine
+) -> None:
+    value_hash = b"\xab\xcd" * 16
+    with clean_db.begin() as c:
+        owner = f.customer(c)
+        a, b = f.account(c, owner), f.account(c)
+        device_id = f.device(c)
+        fingerprint = c.scalar(
+            select(schema.devices.c.fingerprint_hash).where(schema.devices.c.id == device_id)
+        )
+        assert fingerprint is not None
+        ident_id = f.identifier(c, owner, "phone", value_hash, T)
+        dev_alert = f.alert_with_evidence(
+            c,
+            "shared_device",
+            a,
+            [Evidence("device", device_id, {"other_accounts": [b], "group_customers": 2})],
+            {"group_customers": 2},
+        )
+        ident_alert = f.alert_with_evidence(
+            c,
+            "shared_identifier",
+            a,
+            [
+                Evidence(
+                    "identifier",
+                    ident_id,
+                    {"other_accounts": [b], "group_customers": 2, "type": "phone"},
+                )
+            ],
+            {"group_customers": 2},
+        )
+        other = f.public_id(c, "accounts", b)
+    dev = client.get(f"/alerts/{dev_alert}")
+    ident = client.get(f"/alerts/{ident_alert}")
+    device = next(e for e in dev.json()["evidence"] if e["type"] == "device")
+    assert device["device"] == f"device #{device_id} (android)"
+    assert device["accounts"] == [str(other)]
+    assert device["group_customers"] == 2
+    identifier = next(e for e in ident.json()["evidence"] if e["type"] == "identifier")
+    assert identifier["identifier_type"] == "phone"
+    assert identifier["accounts"] == [str(other)]
+    for r in (dev, ident):
+        for secret in (fingerprint.hex(), value_hash.hex(), f'"{a}"', f'"{b}"'):
+            assert secret not in r.text
+        assert "value_hash" not in r.text
+        assert "fingerprint" not in r.text
+
+
+def test_alert_detail_skips_dangling_reference(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        a, b = f.account(c), f.account(c)
+        real = f.transfer(c, a, b, T)
+        alert_id = f.alert_with_evidence(
+            c,
+            "high_frequency",
+            a,
+            [Evidence("transfer", 999_999_999), Evidence("transfer", real)],
+            {"count": 1},
+        )
+        real_public = f.public_id(c, "transfers", real)
+    r = client.get(f"/alerts/{alert_id}")
+    assert r.status_code == 200
+    transfers = next(e for e in r.json()["evidence"] if e["type"] == "transfer")["transfers"]
+    assert [t["id"] for t in transfers] == [str(real_public)]
+
+
+def test_alert_detail_404(client: TestClient) -> None:
+    assert client.get("/alerts/999999").status_code == 404

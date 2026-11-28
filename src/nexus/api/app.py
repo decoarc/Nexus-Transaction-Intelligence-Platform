@@ -10,12 +10,20 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
-from nexus.alerts.models import AlertOut, AlertStatus, RuleOut, StatsOut
+from nexus.alerts.evidence import get_alert
+from nexus.alerts.models import (
+    AlertDetail,
+    AlertNotFoundError,
+    AlertOut,
+    AlertStatus,
+    RuleOut,
+    StatsOut,
+)
 from nexus.alerts.queries import list_alerts
 from nexus.alerts.summary import get_stats, list_rules
 from nexus.api.logging import request_id_var
@@ -103,6 +111,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @app.exception_handler(AccountNotFoundError)
     def _not_found(request: Request, exc: AccountNotFoundError) -> JSONResponse:
+        return _error(404, str(exc))
+
+    @app.exception_handler(AlertNotFoundError)
+    def _alert_not_found(request: Request, exc: AlertNotFoundError) -> JSONResponse:
         return _error(404, str(exc))
 
     @app.exception_handler(InvalidTransferError)
@@ -205,6 +217,11 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 limit=limit,
                 cursor=cursor,
             )
+
+    @app.get("/alerts/{alert_id}")
+    def read_alert(alert_id: Annotated[int, Path(ge=1)], engine: EngineDep) -> AlertDetail:
+        with engine.connect() as conn:
+            return get_alert(conn, alert_id)
 
     @app.get("/stats")
     def read_stats(engine: EngineDep) -> StatsOut:

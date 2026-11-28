@@ -43,3 +43,33 @@ class AlertOut(BaseModel):
     severity: Literal["low", "medium", "high"]
     status: AlertStatus
     ground_truth: GroundTruthOut | None
+
+
+class TransferRef(BaseModel):
+    id: UUID
+    source_account_id: UUID
+    destination_account_id: UUID
+    amount_cents: int
+    created_at: datetime
+
+
+class EvidenceOut(BaseModel):
+    type: Literal["transfer", "path", "device", "identifier", "account"]
+    transfers: list[TransferRef] = []
+    accounts: list[UUID] = []
+    device: str | None = None
+    identifier_type: str | None = None
+    group_customers: int | None = None
+    summary: dict[str, int] | None = None
+
+
+class AlertDetail(AlertOut):
+    rule_description: str
+    rule_version: int
+    params: dict[str, Any]
+    evidence: list[EvidenceOut]
+
+
+class AlertNotFoundError(LookupError):
+    def __init__(self, alert_id: int) -> None:
+        super().__init__(f"alerta {alert_id} não encontrado")
