@@ -15,7 +15,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
-from nexus.alerts.models import RuleOut, StatsOut
+from nexus.alerts.models import AlertOut, AlertStatus, RuleOut, StatsOut
+from nexus.alerts.queries import list_alerts
 from nexus.alerts.summary import get_stats, list_rules
 from nexus.api.logging import request_id_var
 from nexus.config import get_settings
@@ -180,6 +181,27 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 status=status,
                 created_from=created_from,
                 created_to=created_to,
+                limit=limit,
+                cursor=cursor,
+            )
+
+    @app.get("/alerts")
+    def read_alerts(
+        engine: EngineDep,
+        rule: str | None = None,
+        status: AlertStatus | None = None,
+        window_from: datetime | None = None,
+        window_to: datetime | None = None,
+        limit: Limit = 50,
+        cursor: str | None = None,
+    ) -> Page[AlertOut]:
+        with engine.connect() as conn:
+            return list_alerts(
+                conn,
+                rule=rule,
+                status=status,
+                window_from=window_from,
+                window_to=window_to,
                 limit=limit,
                 cursor=cursor,
             )
