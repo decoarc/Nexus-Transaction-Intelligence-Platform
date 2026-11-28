@@ -319,3 +319,11 @@ def test_big_device_group_truncates_at_150(client: TestClient, clean_db: Engine)
 
 def test_alert_graph_404(client: TestClient) -> None:
     assert client.get("/alerts/999999/graph").status_code == 404
+
+
+def test_page_and_static_assets_are_served(client: TestClient) -> None:
+    page = client.get("/")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert "/static/vendor/cytoscape.min.js" in page.text
+    for path in ("/static/app.js", "/static/app.css", "/static/vendor/cytoscape.min.js"):
+        assert client.get(path).status_code == 200

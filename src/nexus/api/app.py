@@ -7,11 +7,13 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path as FsPath
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
@@ -49,6 +51,8 @@ from nexus.transfers.queries import (
 from nexus.transfers.service import post_transfer
 
 log = logging.getLogger("nexus.api")
+
+STATIC_DIR = FsPath(__file__).parent / "static"
 
 # ASCII imprimível sem espaço, 1 a 128 caracteres (tamanho da coluna idem_key).
 IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
@@ -142,6 +146,12 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             return _error(503, "banco ocupado, tente novamente", {"Retry-After": "1"})
         log.error("erro de banco", exc_info=exc)
         return _error(500, "erro interno")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/health")
     def health(engine: EngineDep) -> dict[str, str]:
