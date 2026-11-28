@@ -20,6 +20,8 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .layout { display: grid; grid-template-columns: 45% 1fr; gap: 16px; padding: 16px 20px; }
 .list, .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 12px; min-width: 0; }
+.detail { position: sticky; top: 12px; align-self: start; max-height: calc(100vh - 24px);
+  overflow-y: auto; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
 .filters label { display: flex; align-items: center; gap: 6px; }
 select, input, button { font: inherit; }
@@ -43,4 +45,7 @@ select, input, button { font: inherit; }
 .evidence li { margin-bottom: 4px; }
 #graph { height: 380px; border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; }
 .graph-meta { margin: 4px 0; }
-@media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 800px) {
+  .layout { grid-template-columns: 1fr; }
+  .detail { position: static; max-height: none; }
+}
