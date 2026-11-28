@@ -10,7 +10,12 @@ from sqlalchemy import Engine
 from nexus.api.app import create_app
 from nexus.transfers.models import TransferRequest
 from nexus.transfers.service import post_transfer
-from tests.integration.factories import AccountRef, funded_account, system_account_public_id
+from tests.integration.factories import (
+    AccountRef,
+    all_pages,
+    funded_account,
+    system_account_public_id,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -36,25 +41,12 @@ def _send(engine: Engine, src: AccountRef, dst: AccountRef, amount: int, at: dat
     return str(out.body["id"])
 
 
-def _all_pages(client: TestClient, url: str, **params: Any) -> list[list[dict[str, Any]]]:
-    pages = []
-    cursor = None
-    while True:
-        query = dict(params) | ({"cursor": cursor} if cursor else {})
-        r = client.get(url, params=query)
-        assert r.status_code == 200, r.text
-        pages.append(r.json()["items"])
-        cursor = r.json()["next_cursor"]
-        if cursor is None:
-            return pages
-
-
 def test_entries_paginate_without_gaps_or_duplicates(client: TestClient, clean_db: Engine) -> None:
     with clean_db.begin() as c:
         a, b = funded_account(c, 100_00), funded_account(c, 0)
     ids = [_send(clean_db, a, b, 1_00 + i, T0 + timedelta(minutes=i)) for i in range(7)]
 
-    pages = _all_pages(client, f"/accounts/{b.public_id}/entries", limit=3)
+    pages = all_pages(client, f"/accounts/{b.public_id}/entries", limit=3)
 
     assert [len(p) for p in pages] == [3, 3, 1]
     assert [e["transfer_id"] for p in pages for e in p] == list(reversed(ids))
@@ -85,7 +77,7 @@ def test_transfers_filter_by_account_status_and_period(
     _send(clean_db, b, other, 1_00, T0 + timedelta(hours=3))
 
     def ids(**params: Any) -> list[str]:
-        return [str(t["id"]) for p in _all_pages(client, "/transfers", **params) for t in p]
+        return [str(t["id"]) for p in all_pages(client, "/transfers", **params) for t in p]
 
     # cada conta também recebeu um depósito inicial da conta system (em 2026-01-01)
     assert ids(account_id=a.public_id)[:3] == [out_rej, in_ok, out_ok]

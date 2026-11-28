@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi.testclient import TestClient
 from sqlalchemy import Connection, insert, select, update
 
 from nexus.db import schema
@@ -79,3 +81,17 @@ def funded_account(conn: Connection, balance_cents: int, *, status: str = "activ
             update(schema.accounts).where(schema.accounts.c.id == account_id).values(status=status)
         )
     return AccountRef(int(account_id), public_id)
+
+
+def all_pages(client: TestClient, url: str, **params: Any) -> list[list[dict[str, Any]]]:
+    """Percorre a listagem paginada seguindo `next_cursor`, uma lista de itens por página."""
+    pages = []
+    cursor = None
+    while True:
+        query = dict(params) | ({"cursor": cursor} if cursor else {})
+        r = client.get(url, params=query)
+        assert r.status_code == 200, r.text
+        pages.append(r.json()["items"])
+        cursor = r.json()["next_cursor"]
+        if cursor is None:
+            return pages
