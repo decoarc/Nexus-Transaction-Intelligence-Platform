@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 
 from nexus.api.app import create_app
 from nexus.db import schema
@@ -30,6 +30,18 @@ def test_stats_counts(client: TestClient, clean_db: Engine) -> None:
         f.alerts(c, "circular_transfer", [a])
     # 3 transferências: dois depósitos da conta system e a de a para b
     assert client.get("/stats").json() == {"customer_accounts": 2, "transfers": 3, "alerts": 1}
+
+
+def test_stats_alerts_count_only_active_rule_versions(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        f.alerts(c, "circular_transfer", [f.account(c)])
+        f.alerts(c, "high_frequency", [f.account(c)])
+        c.execute(
+            update(schema.risk_rules)
+            .where(schema.risk_rules.c.code == "circular_transfer")
+            .values(is_active=0)
+        )
+    assert client.get("/stats").json()["alerts"] == 1
 
 
 def test_rules_list_alert_counts_unit_and_metrics(client: TestClient, clean_db: Engine) -> None:
@@ -61,6 +73,17 @@ def test_alerts_paginate_newest_first_without_gaps(client: TestClient, clean_db:
     assert [len(p) for p in pages] == [2, 2, 1]
     starts = [x["window_start"] for p in pages for x in p]
     assert starts == sorted(starts, reverse=True)
+
+
+def test_alerts_keyset_with_tied_window_start(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        f.alerts(c, "high_frequency", [f.account(c) for _ in range(7)], at=T)
+        f.alerts(c, "high_frequency", [f.account(c)], at=T + timedelta(days=1))
+        inserted = {int(i) for i in c.scalars(select(schema.risk_alerts.c.id))}
+    pages = all_pages(client, "/alerts", limit=3)
+    assert [len(p) for p in pages] == [3, 3, 2]
+    ids = [x["id"] for p in pages for x in p]
+    assert len(ids) == len(set(ids)) and set(ids) == inserted
 
 
 def test_alerts_filters_and_label(client: TestClient, clean_db: Engine) -> None:
@@ -183,6 +206,26 @@ def test_alert_detail_skips_dangling_reference(client: TestClient, clean_db: Eng
     assert [t["id"] for t in transfers] == [str(real_public)]
 
 
+def test_alert_detail_summary_only_known_keys_and_malformed_details(
+    client: TestClient, clean_db: Engine
+) -> None:
+    with clean_db.begin() as c:
+        a, b = f.account(c), f.account(c)
+        alert_id = f.alert_with_evidence(
+            c,
+            "high_frequency",
+            a,
+            [Evidence("path", None, {"accounts": [a, "x", None, [1], b], "transfers": "oops"})],
+            {"count": 4, "sum_cents": 5_00, "account_id": 123, "other_id": 7},
+        )
+    r = client.get(f"/alerts/{alert_id}")
+    assert r.status_code == 200
+    summary = next(e for e in r.json()["evidence"] if e["type"] == "account")["summary"]
+    assert summary == {"count": 4, "sum_cents": 5_00}
+    assert len(next(e for e in r.json()["evidence"] if e["type"] == "path")["accounts"]) == 2
+    assert client.get(f"/alerts/{alert_id}/graph").status_code == 200
+
+
 def test_alert_detail_404(client: TestClient) -> None:
     assert client.get("/alerts/999999").status_code == 404
 
@@ -236,6 +279,7 @@ def test_identifier_node_has_type_label_and_no_hash(client: TestClient, clean_db
         a, b = f.account(c, owner_a), f.account(c, owner_b)
         ident = f.identifier(c, owner_a, "phone", value_hash, T)
         f.identifier(c, owner_b, "phone", value_hash, T)
+        f.identifier(c, f.customer(c), "phone", value_hash, T)  # no grupo, mas fora da evidência
         alert_id = f.alert_with_evidence(
             c,
             "shared_identifier",
@@ -253,7 +297,7 @@ def test_identifier_node_has_type_label_and_no_hash(client: TestClient, clean_db
     nodes = [n for n in g["nodes"] if n["type"] == "Identifier"]
     assert [(n["label"], n["highlight"]) for n in nodes] == [("phone", True)]
     has = [e for e in g["edges"] if e["type"] == "HasIdentifier"]
-    assert len(has) == 2 and all(e["highlight"] for e in has)
+    assert len(has) == 3 and sorted(e["highlight"] for e in has) == [False, True, True]
     assert value_hash.hex() not in json.dumps(g)
 
 

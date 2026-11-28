@@ -12,7 +12,7 @@ from uuid import UUID
 from sqlalchemy import Connection, and_, func, select
 from sqlalchemy.orm import aliased
 
-from nexus.alerts.evidence import EvidenceRow, load_evidence_rows
+from nexus.alerts.evidence import evidence_refs, load_evidence_rows
 from nexus.alerts.models import (
     AlertGraph,
     AlertNotFoundError,
@@ -47,32 +47,6 @@ def cap_nodes(
     room = max(limit - len(seeds), 0)
     ordered = sorted(neighbors, key=lambda k: (_ORDER[k[0]], k[1]))
     return [*seeds, *ordered[:room]], len(ordered) > room
-
-
-def _ints(values: Any) -> list[int]:
-    return [int(v) for v in values] if isinstance(values, list) else []
-
-
-def _evidence_refs(
-    rows: list[EvidenceRow], alert_account: int
-) -> tuple[list[int], list[int], int | None, int | None]:
-    """Contas, transferências, dispositivo e identificador que a evidência aponta (ainda sem
-    confirmar no banco)."""
-    account_ids, transfer_ids = [alert_account], []
-    device_id = identifier_id = None
-    for r in rows:
-        if r.type == "path":
-            account_ids += _ints(r.details.get("accounts"))
-            transfer_ids += _ints(r.details.get("transfers"))
-        elif r.type == "transfer" and r.ref_id is not None:
-            transfer_ids.append(r.ref_id)
-        elif r.type == "device":
-            device_id = r.ref_id
-            account_ids += _ints(r.details.get("other_accounts"))
-        elif r.type == "identifier":
-            identifier_id = r.ref_id
-            account_ids += _ints(r.details.get("other_accounts"))
-    return account_ids, transfer_ids, device_id, identifier_id
 
 
 def _groups(conn: Connection, by: str, values: list[int]) -> dict[GroupKey, int]:
@@ -110,9 +84,9 @@ def alert_graph(conn: Connection, alert_id: int) -> AlertGraph:
     )
     if alert_account is None:
         raise AlertNotFoundError(alert_id)
-    candidates, transfer_ids, device_ref, identifier_ref = _evidence_refs(
-        load_evidence_rows(conn, alert_id), int(alert_account)
-    )
+    refs = evidence_refs(load_evidence_rows(conn, alert_id))
+    candidates = [int(alert_account), *refs.accounts]
+    transfer_ids, device_ref, identifier_ref = refs.transfers, refs.device, refs.identifier
 
     t = transfers.c
     seed_pairs: set[tuple[int, int]] = set()
@@ -152,7 +126,7 @@ def alert_graph(conn: Connection, alert_id: int) -> AlertGraph:
     neighbors -= set(seeds)
     kept, truncated = cap_nodes(seeds, sorted(neighbors), MAX_NODES)
     highlighted = {k for k in seeds if k[0] != "Customer"}
-    nodes, edges = _render(conn, kept, highlighted, seed_pairs)
+    nodes, edges = _render(conn, kept, highlighted, set(seeds), seed_pairs)
     return AlertGraph(
         nodes=nodes, edges=edges, truncated=truncated, total_nodes=len(seeds) + len(neighbors)
     )
@@ -198,6 +172,7 @@ def _render(
     conn: Connection,
     kept: list[NodeKey],
     highlighted: set[NodeKey],
+    seeds: set[NodeKey],
     seed_pairs: set[tuple[int, int]],
 ) -> tuple[list[GraphNode], list[GraphEdge]]:
     ids: dict[NodeType, list[int]] = {kind: [i for k, i in kept if k == kind] for kind in _ORDER}
@@ -223,10 +198,21 @@ def _render(
         ):
             idents[r.id] = (r.type, bytes(r.value_hash))
 
+    # Conta, cliente ou identificador que não resolve sai do grafo: o id interno nunca vira nome.
+    kept = [
+        k
+        for k in kept
+        if k[0] == "Device" or (k[0] == "Identifier" and k[1] in idents) or k in public
+    ]
+    ids = {kind: [i for k, i in kept if k == kind] for kind in _ORDER}
+
     def name(key: NodeKey) -> str:
         kind, i = key
-        prefix = {"Account": "a", "Customer": "c", "Device": "d", "Identifier": "i"}[kind]
-        return f"{prefix}:{public.get(key, i)}"
+        if kind == "Device":
+            return f"d:{i}"
+        if kind == "Identifier":
+            return f"i:{i}"
+        return f"{'a' if kind == 'Account' else 'c'}:{public[key]}"
 
     def label(key: NodeKey) -> str:
         kind, i = key
@@ -247,7 +233,7 @@ def _render(
         if ("Customer", cust) in kept_set
     ]
     edges += _uses_edges(conn, ids, name, highlighted)
-    edges += _identifier_edges(conn, ids["Customer"], idents, name, highlighted)
+    edges += _identifier_edges(conn, ids["Customer"], idents, name, seeds)
     return nodes, edges
 
 
@@ -317,7 +303,7 @@ def _identifier_edges(
     customer_ids: list[int],
     idents: dict[int, GroupKey],
     name: Any,
-    highlighted: set[NodeKey],
+    seeds: set[NodeKey],
 ) -> list[GraphEdge]:
     if not customer_ids or not idents:
         return []
@@ -334,7 +320,7 @@ def _identifier_edges(
                     "HasIdentifier",
                     name(("Customer", r.customer_id)),
                     name(("Identifier", node)),
-                    ("Identifier", node) in highlighted,
+                    ("Customer", r.customer_id) in seeds and ("Identifier", node) in seeds,
                 )
             )
     return edges

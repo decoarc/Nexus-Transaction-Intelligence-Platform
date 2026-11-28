@@ -44,8 +44,51 @@ def load_evidence_rows(conn: Connection, alert_id: int) -> list[EvidenceRow]:
     return [EvidenceRow(r.evidence_type, r.ref_id, r.details or {}) for r in rows]
 
 
+SUMMARY_KEYS = frozenset(
+    {"ring_length", "group_customers", "count", "distinct_sources", "transfers", "sum_cents"}
+)
+
+
 def _ints(values: Any) -> list[int]:
-    return [int(v) for v in values] if isinstance(values, list) else []
+    """Ids de uma lista dos detalhes; o que não for número é ignorado (nunca levanta)."""
+    if not isinstance(values, list):
+        return []
+    out: list[int] = []
+    for v in values:
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceRefs:
+    """Ids internos que a evidência aponta (ainda sem confirmar no banco)."""
+
+    accounts: list[int]
+    transfers: list[int]
+    device: int | None
+    identifier: int | None
+
+
+def evidence_refs(rows: list[EvidenceRow]) -> EvidenceRefs:
+    accounts_: list[int] = []
+    transfers_: list[int] = []
+    device_id = identifier_id = None
+    for r in rows:
+        if r.type == "path":
+            accounts_ += _ints(r.details.get("accounts"))
+            transfers_ += _ints(r.details.get("transfers"))
+        elif r.type == "transfer" and r.ref_id is not None:
+            transfers_.append(r.ref_id)
+        elif r.type == "device":
+            device_id = r.ref_id
+            accounts_ += _ints(r.details.get("other_accounts"))
+        elif r.type == "identifier":
+            identifier_id = r.ref_id
+            accounts_ += _ints(r.details.get("other_accounts"))
+    return EvidenceRefs(accounts_, transfers_, device_id, identifier_id)
 
 
 def _resolve_accounts(conn: Connection, ids: Iterable[int]) -> dict[int, UUID]:
@@ -102,16 +145,9 @@ def _resolve_text(
 
 
 def build_evidence(conn: Connection, rows: list[EvidenceRow]) -> list[EvidenceOut]:
-    transfer_ids = [r.ref_id for r in rows if r.type == "transfer" and r.ref_id is not None]
-    account_ids: list[int] = []
-    for r in rows:
-        if r.type == "path":
-            transfer_ids += _ints(r.details.get("transfers"))
-            account_ids += _ints(r.details.get("accounts"))
-        elif r.type in ("device", "identifier"):
-            account_ids += _ints(r.details.get("other_accounts"))
-    transfer_refs = _resolve_transfers(conn, transfer_ids)
-    public = _resolve_accounts(conn, account_ids)
+    wanted = evidence_refs(rows)
+    transfer_refs = _resolve_transfers(conn, wanted.transfers)
+    public = _resolve_accounts(conn, wanted.accounts)
     platforms = _resolve_text(
         conn, devices.c.platform, (r.ref_id for r in rows if r.type == "device")
     )
@@ -162,7 +198,10 @@ def build_evidence(conn: Connection, rows: list[EvidenceRow]) -> list[EvidenceOu
             )
         elif r.type == "account":
             out.append(
-                EvidenceOut(type="account", summary={k: v for k, v in d.items() if type(v) is int})
+                EvidenceOut(
+                    type="account",
+                    summary={k: v for k, v in d.items() if k in SUMMARY_KEYS and type(v) is int},
+                )
             )
     return out
 
