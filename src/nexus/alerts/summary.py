@@ -12,7 +12,15 @@ def get_stats(conn: Connection) -> StatsOut:
     return StatsOut(
         customer_accounts=int(conn.scalar(text(CUSTOMER_ACCOUNTS)) or 0),
         transfers=int(conn.scalar(text("SELECT COUNT(*) FROM transfers")) or 0),
-        alerts=int(conn.scalar(text("SELECT COUNT(*) FROM risk_alerts")) or 0),
+        alerts=int(
+            conn.scalar(
+                text(
+                    "SELECT COUNT(*) FROM risk_alerts a"
+                    " JOIN risk_rules r ON r.id = a.rule_id WHERE r.is_active = 1"
+                )
+            )
+            or 0
+        ),
     )
 
 
