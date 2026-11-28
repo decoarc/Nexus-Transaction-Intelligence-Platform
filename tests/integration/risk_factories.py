@@ -6,6 +6,9 @@ from uuid import uuid4
 from sqlalchemy import Connection, insert, update
 
 from nexus.db import schema
+from nexus.risk.catalog import sync_catalog
+from nexus.risk.model import Hit
+from nexus.risk.persist import persist_hits
 from tests.integration.factories import SYSTEM_ACCOUNT_ID, system_account_public_id
 
 
@@ -18,6 +21,7 @@ def customer(conn: Connection) -> int:
 
 
 FUNDED_AT = datetime(2025, 1, 1)
+T = datetime(2026, 1, 3, 10)
 
 
 def account(
@@ -121,3 +125,26 @@ def identifier(
             )
         ).lastrowid
     )
+
+
+def ground_truth_case(conn: Connection, case_type: str, members: dict[int, str]) -> None:
+    """Cenário de gabarito escrito à mão; `members` mapeia conta para papel."""
+    case_id = conn.execute(
+        insert(schema.ground_truth_cases).values(
+            case_type=case_type,
+            seed=1,
+            window_start=T,
+            window_end=T,
+            description="caso de teste",
+        )
+    ).lastrowid
+    conn.execute(
+        insert(schema.ground_truth_case_accounts),
+        [{"case_id": case_id, "account_id": a, "role": r} for a, r in members.items()],
+    )
+
+
+def alerts(conn: Connection, code: str, accounts: list[int], at: datetime = T) -> None:
+    """Grava um alerta de risco baixo da regra `code` para cada conta."""
+    rule_id = sync_catalog(conn)[code]
+    persist_hits(conn, rule_id, [Hit(a, at, "low") for a in accounts])
