@@ -15,6 +15,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
+from nexus.alerts.models import RuleOut, StatsOut
+from nexus.alerts.summary import get_stats, list_rules
 from nexus.api.logging import request_id_var
 from nexus.config import get_settings
 from nexus.db.engine import make_engine
@@ -181,5 +183,15 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 limit=limit,
                 cursor=cursor,
             )
+
+    @app.get("/stats")
+    def read_stats(engine: EngineDep) -> StatsOut:
+        with engine.connect() as conn:
+            return get_stats(conn)
+
+    @app.get("/rules")
+    def read_rules(engine: EngineDep) -> list[RuleOut]:
+        with engine.connect() as conn:
+            return list_rules(conn)
 
     return app
