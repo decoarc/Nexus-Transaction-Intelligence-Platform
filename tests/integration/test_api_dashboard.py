@@ -1,4 +1,5 @@
 import base64
+import json
 from datetime import timedelta
 from uuid import UUID
 
@@ -184,3 +185,137 @@ def test_alert_detail_skips_dangling_reference(client: TestClient, clean_db: Eng
 
 def test_alert_detail_404(client: TestClient) -> None:
     assert client.get("/alerts/999999").status_code == 404
+
+
+def test_ring_graph_highlights_ring_and_excludes_system(
+    client: TestClient, clean_db: Engine
+) -> None:
+    with clean_db.begin() as c:
+        ring = [f.account(c) for _ in range(3)]
+        neighbor = f.account(c)
+        hops = [
+            f.transfer(c, ring[i], ring[(i + 1) % 3], T + timedelta(minutes=i)) for i in range(3)
+        ]
+        f.transfer(c, ring[0], neighbor, T + timedelta(minutes=5), amount=7_00)
+        f.transfer(c, ring[0], neighbor, T + timedelta(minutes=6), amount=3_00)
+        alert_id = f.alert_with_evidence(
+            c,
+            "circular_transfer",
+            ring[0],
+            [Evidence("path", None, {"accounts": ring, "transfers": hops})],
+            {"length": 3},
+        )
+        ring_uuids = [f.public_id(c, "accounts", a) for a in ring]
+        neighbor_uuid = f.public_id(c, "accounts", neighbor)
+    g = client.get(f"/alerts/{alert_id}/graph").json()
+    accounts = {n["id"] for n in g["nodes"] if n["type"] == "Account"}
+    assert accounts == {f"a:{u}" for u in [*ring_uuids, neighbor_uuid]}
+    hot = {
+        (e["source"], e["target"])
+        for e in g["edges"]
+        if e["type"] == "Transfers" and e["highlight"]
+    }
+    assert hot == {(f"a:{ring_uuids[i]}", f"a:{ring_uuids[(i + 1) % 3]}") for i in range(3)}
+    assert not next(n for n in g["nodes"] if n["id"] == f"a:{neighbor_uuid}")["highlight"]
+    to_neighbor = next(e for e in g["edges"] if e["target"] == f"a:{neighbor_uuid}")
+    assert (to_neighbor["count"], to_neighbor["sum_cents"], to_neighbor["highlight"]) == (
+        2,
+        10_00,
+        False,
+    )
+    owners = [n for n in g["nodes"] if n["type"] == "Customer"]
+    assert len(owners) == 3 and not any(n["highlight"] for n in owners)
+    assert len([e for e in g["edges"] if e["type"] == "Owns"]) == 3
+    assert g["truncated"] is False
+
+
+def test_identifier_node_has_type_label_and_no_hash(client: TestClient, clean_db: Engine) -> None:
+    value_hash = b"\xab\xcd" * 16
+    with clean_db.begin() as c:
+        owner_a, owner_b = f.customer(c), f.customer(c)
+        a, b = f.account(c, owner_a), f.account(c, owner_b)
+        ident = f.identifier(c, owner_a, "phone", value_hash, T)
+        f.identifier(c, owner_b, "phone", value_hash, T)
+        alert_id = f.alert_with_evidence(
+            c,
+            "shared_identifier",
+            a,
+            [
+                Evidence(
+                    "identifier",
+                    ident,
+                    {"other_accounts": [b], "group_customers": 2, "type": "phone"},
+                )
+            ],
+            {"group_customers": 2},
+        )
+    g = client.get(f"/alerts/{alert_id}/graph").json()
+    nodes = [n for n in g["nodes"] if n["type"] == "Identifier"]
+    assert [(n["label"], n["highlight"]) for n in nodes] == [("phone", True)]
+    has = [e for e in g["edges"] if e["type"] == "HasIdentifier"]
+    assert len(has) == 2 and all(e["highlight"] for e in has)
+    assert value_hash.hex() not in json.dumps(g)
+
+
+def test_graph_skips_dangling_evidence(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        a = f.account(c)
+        alert_id = f.alert_with_evidence(
+            c,
+            "shared_device",
+            a,
+            [
+                Evidence("transfer", 999_999_999),
+                Evidence("device", 999_999_999, {"other_accounts": [999_999_999]}),
+            ],
+            {"group_customers": 2},
+        )
+    r = client.get(f"/alerts/{alert_id}/graph")
+    assert r.status_code == 200
+    assert [n["type"] for n in r.json()["nodes"]] == ["Account", "Customer"]
+
+
+def test_device_graph_highlights_seed_device_uses(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        a, b, outsider = f.account(c), f.account(c), f.account(c)
+        dev = f.device(c)
+        for acc in (a, b, outsider):
+            f.link_device(c, acc, dev, T)
+        alert_id = f.alert_with_evidence(
+            c,
+            "shared_device",
+            a,
+            [Evidence("device", dev, {"other_accounts": [b], "group_customers": 3})],
+            {"group_customers": 3},
+        )
+        outsider_uuid = f.public_id(c, "accounts", outsider)
+    g = client.get(f"/alerts/{alert_id}/graph").json()
+    by_source = {e["source"]: e["highlight"] for e in g["edges"] if e["type"] == "Uses"}
+    assert sorted(by_source.values()) == [False, True, True]
+    assert by_source[f"a:{outsider_uuid}"] is False
+    device_node = next(n for n in g["nodes"] if n["type"] == "Device")
+    assert (device_node["label"], device_node["highlight"]) == (f"device #{dev}", True)
+
+
+def test_big_device_group_truncates_at_150(client: TestClient, clean_db: Engine) -> None:
+    with clean_db.begin() as c:
+        members = [f.account(c, balance=0) for _ in range(200)]
+        dev = f.device(c)
+        for acc in members:
+            f.link_device(c, acc, dev, T)
+        seeds = members[:4]
+        alert_id = f.alert_with_evidence(
+            c,
+            "shared_device",
+            seeds[0],
+            [Evidence("device", dev, {"other_accounts": seeds[1:], "group_customers": 200})],
+            {"group_customers": 200},
+        )
+        seed_uuids = [f.public_id(c, "accounts", a) for a in seeds]
+    g = client.get(f"/alerts/{alert_id}/graph").json()
+    assert (len(g["nodes"]), g["truncated"], g["total_nodes"] > 150) == (150, True, True)
+    assert {f"a:{u}" for u in seed_uuids} <= {n["id"] for n in g["nodes"]}
+
+
+def test_alert_graph_404(client: TestClient) -> None:
+    assert client.get("/alerts/999999/graph").status_code == 404

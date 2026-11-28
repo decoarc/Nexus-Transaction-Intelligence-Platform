@@ -16,8 +16,10 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
 from nexus.alerts.evidence import get_alert
+from nexus.alerts.graph import alert_graph
 from nexus.alerts.models import (
     AlertDetail,
+    AlertGraph,
     AlertNotFoundError,
     AlertOut,
     AlertStatus,
@@ -222,6 +224,11 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     def read_alert(alert_id: Annotated[int, Path(ge=1)], engine: EngineDep) -> AlertDetail:
         with engine.connect() as conn:
             return get_alert(conn, alert_id)
+
+    @app.get("/alerts/{alert_id}/graph")
+    def read_alert_graph(alert_id: Annotated[int, Path(ge=1)], engine: EngineDep) -> AlertGraph:
+        with engine.connect() as conn:
+            return alert_graph(conn, alert_id)
 
     @app.get("/stats")
     def read_stats(engine: EngineDep) -> StatsOut:

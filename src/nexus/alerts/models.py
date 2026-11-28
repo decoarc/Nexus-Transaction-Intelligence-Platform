@@ -70,6 +70,33 @@ class AlertDetail(AlertOut):
     evidence: list[EvidenceOut]
 
 
+NodeType = Literal["Account", "Customer", "Device", "Identifier"]
+EdgeType = Literal["Transfers", "Owns", "Uses", "HasIdentifier"]
+
+
+class GraphNode(BaseModel):
+    id: str
+    type: NodeType
+    label: str
+    highlight: bool
+
+
+class GraphEdge(BaseModel):
+    source: str
+    target: str
+    type: EdgeType
+    highlight: bool
+    count: int | None = None
+    sum_cents: int | None = None
+
+
+class AlertGraph(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    truncated: bool
+    total_nodes: int
+
+
 class AlertNotFoundError(LookupError):
     def __init__(self, alert_id: int) -> None:
         super().__init__(f"alerta {alert_id} não encontrado")
