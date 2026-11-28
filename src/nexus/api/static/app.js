@@ -112,7 +112,7 @@ function alertRow(alert) {
     el("div", { class: "row-main" },
       el("b", { text: alert.rule }),
       el("span", { text: shortId(alert.account_id) }),
-      el("span", { text: formatDate(alert.window_end) }),
+      el("span", { text: formatDate(alert.window_start) }),
       el("span", { class: `sev sev-${alert.severity}`, text: alert.severity })));
   const tag = badge(alert.ground_truth);
   if (tag) li.append(tag);
@@ -166,6 +166,21 @@ function transferPhrase(t) {
     `para ${shortId(t.destination_account_id)} em ${formatDate(t.created_at)}`;
 }
 
+const plural = (n, one, many) => `${n.toLocaleString("pt-BR")} ${n === 1 ? one : many}`;
+const SUMMARY_LABELS = {
+  ring_length: (n) => `anel de ${plural(n, "conta", "contas")}`,
+  group_customers: (n) => plural(n, "cliente", "clientes"),
+  count: (n) => plural(n, "transferência", "transferências"),
+  transfers: (n) => plural(n, "transferência", "transferências"),
+  distinct_sources: (n) => plural(n, "origem", "origens"),
+  sum_cents: (n) => `total ${money.format(n / 100)}`,
+};
+const summaryPhrase = (summary) =>
+  Object.entries(summary || {})
+    .filter(([key]) => key in SUMMARY_LABELS)
+    .map(([key, value]) => SUMMARY_LABELS[key](value))
+    .join(" · ");
+
 const accountList = (accounts) => accounts.map(shortId).join(", ") || "nenhuma";
 const customersNote = (n) => (n === null || n === undefined ? "" : ` (${n} clientes)`);
 
@@ -185,7 +200,7 @@ function evidencePhrases(ev) {
       return [`Identificador compartilhado (${ev.identifier_type})` +
         `${customersNote(ev.group_customers)}; outras contas: ${accountList(ev.accounts)}.`];
     case "account":
-      return [Object.entries(ev.summary || {}).map(([k, v]) => `${k}: ${v}`).join(" · ")];
+      return [summaryPhrase(ev.summary)];
     default:
       return [];
   }
@@ -193,7 +208,7 @@ function evidencePhrases(ev) {
 
 function detailView(detail) {
   const head = `#${detail.id} · ${detail.rule} v${detail.rule_version} · ` +
-    `${formatDate(detail.window_end)} · ${detail.severity} · ${detail.status}`;
+    `${formatDate(detail.window_start)} · ${detail.severity} · ${detail.status}`;
   const phrases = detail.evidence.flatMap(evidencePhrases).filter(Boolean);
   const nodes = [el("h2", { text: head })];
   const tag = badge(detail.ground_truth);
