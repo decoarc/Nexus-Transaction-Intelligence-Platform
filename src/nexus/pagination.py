@@ -49,3 +49,19 @@ def naive_utc(dt: datetime) -> datetime:
 
 def aware_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC)
+
+
+def encode_keyset_cursor(kind: str, at: datetime, last_id: int) -> str:
+    return encode_cursor({"k": kind, "at": at.isoformat(), "id": last_id})
+
+
+def decode_keyset_cursor(cursor: str, kind: str) -> tuple[datetime, int]:
+    """Última chave `(data, id)` de uma listagem ordenada por data e id decrescentes."""
+    payload = decode_cursor(cursor, kind)
+    last_id, at = payload.get("id"), payload.get("at")
+    if not isinstance(last_id, int) or isinstance(last_id, bool) or not isinstance(at, str):
+        raise InvalidCursorError("cursor inválido")
+    try:
+        return datetime.fromisoformat(at), last_id
+    except ValueError as exc:
+        raise InvalidCursorError("cursor inválido") from exc

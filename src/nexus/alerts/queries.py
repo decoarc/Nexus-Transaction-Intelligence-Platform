@@ -12,27 +12,15 @@ from sqlalchemy import Connection, and_, or_, select
 from nexus.alerts.models import AlertOut, AlertStatus, GroundTruthOut
 from nexus.db.schema import accounts, risk_alerts, risk_rules
 from nexus.pagination import (
-    InvalidCursorError,
     InvalidFilterError,
     aware_utc,
-    decode_cursor,
-    encode_cursor,
+    decode_keyset_cursor,
+    encode_keyset_cursor,
     naive_utc,
 )
 from nexus.risk.catalog import CATALOG
 from nexus.risk.truth import label_alerts
 from nexus.transfers.models import Page
-
-
-def _alert_cursor(cursor: str) -> tuple[datetime, int]:
-    payload = decode_cursor(cursor, "a")
-    last_id, at = payload.get("id"), payload.get("at")
-    if not isinstance(last_id, int) or isinstance(last_id, bool) or not isinstance(at, str):
-        raise InvalidCursorError("cursor inválido")
-    try:
-        return datetime.fromisoformat(at), last_id
-    except ValueError as exc:
-        raise InvalidCursorError("cursor inválido") from exc
 
 
 def list_alerts(
@@ -74,7 +62,7 @@ def list_alerts(
     if window_to is not None:
         stmt = stmt.where(a.c.window_start < naive_utc(window_to))
     if cursor is not None:
-        at, last_id = _alert_cursor(cursor)
+        at, last_id = decode_keyset_cursor(cursor, "a")
         stmt = stmt.where(
             or_(a.c.window_start < at, and_(a.c.window_start == at, a.c.id < last_id))
         )
@@ -97,5 +85,5 @@ def list_alerts(
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
-        next_cursor = encode_cursor({"k": "a", "at": last.window_start.isoformat(), "id": last.id})
+        next_cursor = encode_keyset_cursor("a", last.window_start, last.id)
     return Page[AlertOut](items=items, next_cursor=next_cursor)

@@ -19,7 +19,9 @@ from nexus.pagination import (
     InvalidFilterError,
     aware_utc,
     decode_cursor,
+    decode_keyset_cursor,
     encode_cursor,
+    encode_keyset_cursor,
     naive_utc,
 )
 from nexus.transfers.errors import AccountNotFoundError
@@ -43,17 +45,6 @@ def _entry_cursor(cursor: str) -> int:
     if not isinstance(last_id, int) or isinstance(last_id, bool):
         raise InvalidCursorError("cursor inválido")
     return last_id
-
-
-def _transfer_cursor(cursor: str) -> tuple[datetime, int]:
-    payload = decode_cursor(cursor, "t")
-    last_id, at = payload.get("id"), payload.get("at")
-    if not isinstance(last_id, int) or isinstance(last_id, bool) or not isinstance(at, str):
-        raise InvalidCursorError("cursor inválido")
-    try:
-        return datetime.fromisoformat(at), last_id
-    except ValueError as exc:
-        raise InvalidCursorError("cursor inválido") from exc
 
 
 def _customer_pk(conn: Connection, account_id: UUID) -> int:
@@ -180,7 +171,7 @@ def list_transfers(
         created_from=created_from,
         created_to=created_to,
         limit=limit,
-        cursor=None if cursor is None else _transfer_cursor(cursor),
+        cursor=None if cursor is None else decode_keyset_cursor(cursor, "t"),
     ).subquery("page")
     t = transfers
     src, dst = accounts.alias("src"), accounts.alias("dst")
@@ -216,5 +207,5 @@ def list_transfers(
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
-        next_cursor = encode_cursor({"k": "t", "at": last.created_at.isoformat(), "id": last.id})
+        next_cursor = encode_keyset_cursor("t", last.created_at, last.id)
     return Page[TransferOut](items=items, next_cursor=next_cursor)
