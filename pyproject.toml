@@ -27,6 +27,10 @@ requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
+demo = [
+    "imageio-ffmpeg>=0.8.2",
+    "playwright>=1.65.2",
+]
 dev = [
     "httpx>=0.28.1",
     "hypothesis>=6.170.15",
@@ -85,5 +89,9 @@ report = [
     { cmd = "nexus seed --profile small --seed 42 --reset" },
     { cmd = "nexus detect" },
     { cmd = "nexus report" },
+]
+demo = [
+    { cmd = "nexus seed --profile small --seed 42 --reset" },
+    { cmd = "nexus detect" },
 ]
 check = ["lint", "fmt-check", "types", "test"]

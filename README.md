@@ -4,6 +4,8 @@
 
 Plataforma de inteligência transacional com Python e MySQL, com BigQuery Graph como camada analítica opcional. Veja a [spec](spec.md).
 
+![Dashboard: alertas, evidências e grafo da vizinhança](docs/demo.gif)
+
 O que o projeto demonstra:
 
 - **Núcleo transacional correto sob concorrência:** ledger de partidas dobradas, travas `FOR UPDATE` em ordem, retry de deadlock e idempotência atômica, provados por testes contra MySQL real (concorrência, Hypothesis).
@@ -218,6 +220,22 @@ uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@
 
 O benchmark 5 deu os mesmos conjuntos nas duas bases em todas as 58 células em que as duas terminaram, e nenhuma base venceu sempre. Os tempos comparam o job do BigQuery com a parede do MySQL; a parede do BigQuery soma cerca de 1–1,5 s. Em Q1, o BigQuery vence 12 das 20 células pelo job (7 pela parede), nas janelas de 7 e 30 dias e nas profundidades rasas do período inteiro. Mas o MySQL vence a configuração da regra: ela busca anéis de 3 a 6 transferências, e na profundidade 6 do período inteiro o MySQL leva 10,6 s contra mais de 120 s. A CTE poda pela ordem no tempo, coisa que o GQL do BigQuery não expressa dentro do quantificador. O MySQL também vence Q4. O GQL vence as perguntas puramente estruturais (Q2 e Q3), com consultas de 8 a 11 linhas contra 33 a 36. Por isso a regra fica no MySQL, e o grafo serve à investigação ([resultados](docs/results/bench-graph.md)).
 
+## Dashboard
+
+Uma tela única em `/` lista os alertas, mostra as evidências de cada um em texto e desenha o grafo da vizinhança (contas, clientes, dispositivos e identificadores), lido só do MySQL. Os dados são sintéticos, e cada alerta leva um selo que o compara com o gabarito do gerador: fraude plantada, falso positivo ou caso de outro cenário. A faixa de regras traz precisão e recall de cada uma.
+
+```bash
+uv run poe demo    # semeia o perfil small (seed 42) e roda a detecção
+uv run poe api     # sobe a API; o dashboard fica em http://localhost:8000
+```
+
+Para regenerar o GIF acima, com a API no ar (as dependências ficam no grupo `demo`, fora do `dev`):
+
+```bash
+uv run --group demo playwright install chromium
+uv run --group demo python scripts/demo_gif.py    # grava docs/demo.gif
+```
+
 ## Benchmarks
 
 Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4 GiB: `medium` (1,06M de transferências) e `large` (10,4M). O [resumo](docs/results/benchmarks.md) traz a pergunta de cada benchmark e o comando para reproduzir, e cada relatório traz o ambiente, todas as repetições e os `EXPLAIN ANALYZE`.
@@ -251,7 +269,3 @@ uv run nexus bench index --profile medium        # um benchmark só
 | [008](docs/adr/008-acesso-sincrono.md) | SQLAlchemy síncrono |
 | [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 com pepper para os dados pessoais de vínculo |
 | [010](docs/adr/010-grafo-sobre-visoes.md) | Property Graph sobre visões das tabelas sincronizadas, com uma aresta por transferência e outra por par de contas |
-
-## Próximas fases (opcionais)
-
-- **Fase 7:** dashboard mínimo (alertas, evidências e grafo da conta) e um GIF de demonstração.
