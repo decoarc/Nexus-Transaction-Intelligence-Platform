@@ -7,79 +7,44 @@
 O cursor é opaco para o cliente: base64url de um JSON com o tipo (`e`/`t`) e a última chave.
 """
 
-import base64
-import binascii
-import json
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Connection, Select, and_, case, or_, select, union_all
 
 from nexus.db.schema import accounts, ledger_entries, transfers
+from nexus.pagination import (
+    InvalidCursorError,
+    InvalidFilterError,
+    aware_utc,
+    decode_cursor,
+    decode_keyset_cursor,
+    encode_cursor,
+    encode_keyset_cursor,
+    naive_utc,
+)
 from nexus.transfers.errors import AccountNotFoundError
 from nexus.transfers.models import AccountOut, EntryOut, Page, TransferOut
 
 TransferStatus = Literal["posted", "rejected"]
 
-
-MAX_CURSOR_LENGTH = 256  # os cursores gerados têm menos de 100 caracteres
-
-
-class InvalidCursorError(ValueError):
-    pass
-
-
-class InvalidFilterError(ValueError):
-    pass
-
-
-def _encode(payload: dict[str, Any]) -> str:
-    return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
-
-
-def _decode(cursor: str, kind: str) -> dict[str, Any]:
-    if len(cursor) > MAX_CURSOR_LENGTH:
-        raise InvalidCursorError("cursor inválido")
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-    except (binascii.Error, UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise InvalidCursorError("cursor inválido") from exc
-    if not isinstance(payload, dict) or payload.get("k") != kind:
-        raise InvalidCursorError("cursor inválido")
-    return payload
+__all__ = [
+    "InvalidCursorError",
+    "InvalidFilterError",
+    "TransferStatus",
+    "build_transfers_query",
+    "get_account",
+    "list_entries",
+    "list_transfers",
+]
 
 
 def _entry_cursor(cursor: str) -> int:
-    last_id = _decode(cursor, "e").get("id")
+    last_id = decode_cursor(cursor, "e").get("id")
     if not isinstance(last_id, int) or isinstance(last_id, bool):
         raise InvalidCursorError("cursor inválido")
     return last_id
-
-
-def _transfer_cursor(cursor: str) -> tuple[datetime, int]:
-    payload = _decode(cursor, "t")
-    last_id, at = payload.get("id"), payload.get("at")
-    if not isinstance(last_id, int) or isinstance(last_id, bool) or not isinstance(at, str):
-        raise InvalidCursorError("cursor inválido")
-    try:
-        return datetime.fromisoformat(at), last_id
-    except ValueError as exc:
-        raise InvalidCursorError("cursor inválido") from exc
-
-
-def _naive_utc(dt: datetime) -> datetime:
-    """UTC sem fuso (como no banco); datas que saem do intervalo de `datetime` são recusadas."""
-    if dt.tzinfo is None:
-        return dt
-    try:
-        return dt.astimezone(UTC).replace(tzinfo=None)
-    except OverflowError as exc:
-        raise InvalidFilterError("data fora do intervalo suportado") from exc
-
-
-def _aware(dt: datetime) -> datetime:
-    return dt.replace(tzinfo=UTC)
 
 
 def _customer_pk(conn: Connection, account_id: UUID) -> int:
@@ -106,7 +71,7 @@ def get_account(conn: Connection, account_id: UUID) -> AccountOut | None:
         kind=row.kind,
         status=row.status,
         balance_cents=row.balance_cents,
-        created_at=_aware(row.created_at),
+        created_at=aware_utc(row.created_at),
     )
 
 
@@ -138,11 +103,11 @@ def list_entries(
             transfer_id=UUID(bytes=r[2]),
             counterparty_account_id=UUID(bytes=r[4]),
             amount_cents=r[1],
-            created_at=_aware(r[3]),
+            created_at=aware_utc(r[3]),
         )
         for r in rows[:limit]
     ]
-    next_cursor = _encode({"k": "e", "id": rows[limit - 1][0]}) if len(rows) > limit else None
+    next_cursor = encode_cursor({"k": "e", "id": rows[limit - 1][0]}) if len(rows) > limit else None
     return Page[EntryOut](items=items, next_cursor=next_cursor)
 
 
@@ -161,9 +126,9 @@ def build_transfers_query(
     if status is not None:
         filters.append(t.c.status == status)
     if created_from is not None:
-        filters.append(t.c.created_at >= _naive_utc(created_from))
+        filters.append(t.c.created_at >= naive_utc(created_from))
     if created_to is not None:
-        filters.append(t.c.created_at < _naive_utc(created_to))
+        filters.append(t.c.created_at < naive_utc(created_to))
     if cursor is not None:
         at, last_id = cursor
         filters.append(or_(t.c.created_at < at, and_(t.c.created_at == at, t.c.id < last_id)))
@@ -206,7 +171,7 @@ def list_transfers(
         created_from=created_from,
         created_to=created_to,
         limit=limit,
-        cursor=None if cursor is None else _transfer_cursor(cursor),
+        cursor=None if cursor is None else decode_keyset_cursor(cursor, "t"),
     ).subquery("page")
     t = transfers
     src, dst = accounts.alias("src"), accounts.alias("dst")
@@ -235,12 +200,12 @@ def list_transfers(
             amount_cents=r.amount_cents,
             status=r.status,
             rejection_reason=r.rejection_reason,
-            created_at=_aware(r.created_at),
+            created_at=aware_utc(r.created_at),
         )
         for r in rows[:limit]
     ]
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
-        next_cursor = _encode({"k": "t", "at": last.created_at.isoformat(), "id": last.id})
+        next_cursor = encode_keyset_cursor("t", last.created_at, last.id)
     return Page[TransferOut](items=items, next_cursor=next_cursor)

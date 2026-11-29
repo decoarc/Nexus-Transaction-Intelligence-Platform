@@ -40,3 +40,7 @@ Thumbs.db
 
 # --- benchmarks ---
 .bench-cache/
+
+# --- ferramentas locais ---
+.superpowers/
+.impeccable/

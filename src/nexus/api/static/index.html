@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus — alertas de fraude</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Nexus</h1>
+    <p class="stats" id="stats" aria-live="polite"></p>
+  </header>
+  <section class="rules" aria-label="Regras">
+    <ul id="rules"></ul>
+  </section>
+  <main class="layout">
+    <section class="list" aria-label="Alertas">
+      <div class="filters">
+        <label>Status
+          <select id="status">
+            <option value="">todos</option>
+            <option value="open">open</option>
+            <option value="investigating">investigating</option>
+            <option value="dismissed">dismissed</option>
+            <option value="confirmed">confirmed</option>
+          </select>
+        </label>
+        <label>De <input type="date" id="from"></label>
+        <label>Até <input type="date" id="to"></label>
+      </div>
+      <ul id="alerts" class="alerts"></ul>
+      <p id="list-empty" class="muted" hidden></p>
+      <button type="button" id="more" hidden>carregar mais</button>
+    </section>
+    <section class="detail" id="detail" aria-label="Detalhe do alerta" aria-live="polite"></section>
+  </main>
+  <script src="/static/vendor/cytoscape.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

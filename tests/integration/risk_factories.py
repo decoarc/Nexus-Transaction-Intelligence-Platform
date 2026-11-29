@@ -1,11 +1,16 @@
 """Dados construídos à mão para testar as regras de risco, coerentes com o ledger."""
 
+from collections.abc import Sequence
 from datetime import datetime
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
-from sqlalchemy import Connection, insert, update
+from sqlalchemy import Connection, insert, select, update
 
 from nexus.db import schema
+from nexus.risk.catalog import sync_catalog
+from nexus.risk.model import Evidence, Hit
+from nexus.risk.persist import persist_hits
 from tests.integration.factories import SYSTEM_ACCOUNT_ID, system_account_public_id
 
 
@@ -18,6 +23,7 @@ def customer(conn: Connection) -> int:
 
 
 FUNDED_AT = datetime(2025, 1, 1)
+T = datetime(2026, 1, 3, 10)
 
 
 def account(
@@ -121,3 +127,54 @@ def identifier(
             )
         ).lastrowid
     )
+
+
+def ground_truth_case(conn: Connection, case_type: str, members: dict[int, str]) -> None:
+    """Cenário de gabarito escrito à mão; `members` mapeia conta para papel."""
+    case_id = conn.execute(
+        insert(schema.ground_truth_cases).values(
+            case_type=case_type,
+            seed=1,
+            window_start=T,
+            window_end=T,
+            description="caso de teste",
+        )
+    ).lastrowid
+    conn.execute(
+        insert(schema.ground_truth_case_accounts),
+        [{"case_id": case_id, "account_id": a, "role": r} for a, r in members.items()],
+    )
+
+
+def alerts(conn: Connection, code: str, accounts: list[int], at: datetime = T) -> None:
+    """Grava um alerta de risco baixo da regra `code` para cada conta."""
+    rule_id = sync_catalog(conn)[code]
+    persist_hits(conn, rule_id, [Hit(a, at, "low") for a in accounts])
+
+
+def alert_with_evidence(
+    conn: Connection,
+    code: str,
+    account_id: int,
+    evidence: Sequence[Evidence],
+    details: dict[str, Any] | None,
+    at: datetime = T,
+) -> int:
+    """Grava um alerta da regra `code` com a evidência dada e devolve o `id` do alerta."""
+    rule_id = sync_catalog(conn)[code]
+    hit = Hit(account_id, at, "low", tuple(evidence), details)
+    persist_hits(conn, rule_id, [hit])
+    alert_id = conn.scalar(
+        select(schema.risk_alerts.c.id).where(
+            schema.risk_alerts.c.rule_id == rule_id,
+            schema.risk_alerts.c.account_id == account_id,
+        )
+    )
+    assert alert_id is not None
+    return int(alert_id)
+
+
+def public_id(conn: Connection, table: str, id: int) -> UUID:
+    """`public_id` de uma linha (`accounts`, `transfers`, `customers`)."""
+    t = schema.metadata.tables[table]
+    return UUID(bytes=conn.scalar(select(t.c.public_id).where(t.c.id == id)))

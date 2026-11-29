@@ -6,24 +6,15 @@ consultas puras com o limite trocado, sem gravar nada. O texto é determinístic
 mesmo relatório.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
 
 from sqlalchemy import Connection, Engine, select, text
 
 from nexus.db.schema import risk_rules
 from nexus.risk.catalog import CATALOG
 from nexus.risk.detect import RULES, data_period
-
-Unit = Literal["account", "customer"]
-
-
-@dataclass(frozen=True, slots=True)
-class Target:
-    case_type: str
-    roles: frozenset[str]
-    unit: Unit
+from nexus.risk.truth import TARGETS, Unit, family_accounts, ground_truth, to_unit
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,14 +25,6 @@ class Metrics:
     precision: float | None
     recall: float | None
 
-
-TARGETS: Mapping[str, Target] = {
-    "high_frequency": Target("burst", frozenset({"actor"}), "account"),
-    "destination_concentration": Target("smurfing", frozenset({"collector"}), "account"),
-    "circular_transfer": Target("cycle", frozenset({"member"}), "account"),
-    "shared_device": Target("shared_device", frozenset({"member"}), "account"),
-    "shared_identifier": Target("shared_identifier", frozenset({"member"}), "customer"),
-}
 
 TECHNIQUES: Mapping[str, str] = {
     "high_frequency": "window function `COUNT(*) OVER (... RANGE INTERVAL ... PRECEDING)`",
@@ -104,33 +87,6 @@ def compute_metrics(alerted: set[int], relevant: set[int]) -> Metrics:
     )
 
 
-def _to_unit(conn: Connection, accounts: Iterable[int], unit: Unit) -> set[int]:
-    ids = set(accounts)
-    if unit == "account" or not ids:
-        return ids
-    rows = conn.execute(
-        text("SELECT DISTINCT customer_id FROM accounts WHERE id IN :ids").bindparams(
-            ids=tuple(sorted(ids))
-        )
-    )
-    return {int(r[0]) for r in rows}
-
-
-def _ground_truth(conn: Connection, case_type: str, roles: frozenset[str] | None) -> set[int]:
-    sql = (
-        "SELECT ca.account_id FROM ground_truth_case_accounts ca"
-        " JOIN ground_truth_cases c ON c.id = ca.case_id WHERE c.case_type = :t"
-    )
-    params: dict[str, object] = {"t": case_type}
-    if roles is not None:
-        sql += " AND ca.role IN :roles"
-        params["roles"] = tuple(sorted(roles))
-    stmt = text(sql)
-    if roles is not None:
-        stmt = stmt.bindparams(roles=params["roles"])
-    return {int(r[0]) for r in conn.execute(stmt, {"t": case_type})}
-
-
 def _alerted_accounts(conn: Connection, code: str) -> set[int]:
     rows = conn.execute(
         text(
@@ -145,14 +101,14 @@ def _alerted_accounts(conn: Connection, code: str) -> set[int]:
 
 def _relevant(conn: Connection, code: str) -> set[int]:
     target = TARGETS[code]
-    return _to_unit(conn, _ground_truth(conn, target.case_type, target.roles), target.unit)
+    return to_unit(conn, ground_truth(conn, target.case_type, target.roles), target.unit)
 
 
 def rule_metrics(conn: Connection, code: str) -> Metrics:
     """Precisão e recall dos alertas gravados pela versão ativa da regra."""
     target = TARGETS[code]
     return compute_metrics(
-        _to_unit(conn, _alerted_accounts(conn, code), target.unit), _relevant(conn, code)
+        to_unit(conn, _alerted_accounts(conn, code), target.unit), _relevant(conn, code)
     )
 
 
@@ -173,28 +129,14 @@ def _pct(value: float | None) -> str:
     return "—" if value is None else f"{value * 100:.1f}%".replace(".", ",")
 
 
-def _families(conn: Connection) -> set[int]:
-    """Contas de clientes que dividem o endereço com outro cliente (famílias legítimas)."""
-    rows = conn.execute(
-        text(
-            "SELECT DISTINCT a.id FROM customer_identifiers ci"
-            " JOIN customer_identifiers other ON other.type = 'address'"
-            "  AND other.value_hash = ci.value_hash AND other.customer_id <> ci.customer_id"
-            " JOIN accounts a ON a.customer_id = ci.customer_id AND a.kind = 'customer'"
-            " WHERE ci.type = 'address'"
-        )
-    )
-    return {int(r[0]) for r in rows}
-
-
 UNIT_LABEL: Mapping[Unit, str] = {"account": "contas", "customer": "clientes"}
 
 
 def family_false_positives(conn: Connection, code: str) -> int:
     """Falsos positivos da regra que pertencem a famílias, na unidade da regra."""
     unit = TARGETS[code].unit
-    alerted = _to_unit(conn, _alerted_accounts(conn, code), unit)
-    families = _to_unit(conn, _families(conn), unit)
+    alerted = to_unit(conn, _alerted_accounts(conn, code), unit)
+    families = to_unit(conn, family_accounts(conn), unit)
     return len((alerted & families) - _relevant(conn, code))
 
 
@@ -202,7 +144,7 @@ def cross_hits(conn: Connection, code: str) -> dict[str, int]:
     """Alertados da regra que estão em cenários de outro tipo (qualquer papel), na unidade da
     regra. Só tipos com pelo menos um acerto, em ordem alfabética."""
     target = TARGETS[code]
-    alerted = _to_unit(conn, _alerted_accounts(conn, code), target.unit)
+    alerted = to_unit(conn, _alerted_accounts(conn, code), target.unit)
     types = sorted(
         str(r[0]) for r in conn.execute(text("SELECT DISTINCT case_type FROM ground_truth_cases"))
     )
@@ -210,7 +152,7 @@ def cross_hits(conn: Connection, code: str) -> dict[str, int]:
     for case_type in types:
         if case_type == target.case_type:
             continue
-        hit = alerted & _to_unit(conn, _ground_truth(conn, case_type, None), target.unit)
+        hit = alerted & to_unit(conn, ground_truth(conn, case_type, None), target.unit)
         if hit:
             out[case_type] = len(hit)
     return out
@@ -283,7 +225,7 @@ def _build(conn: Connection) -> str:
         out.append("| --- | --- | --- | --- |")
         for value in values:
             hits = RULES[code](conn, {**params, param: value}, period)
-            m = compute_metrics(_to_unit(conn, (h.account_id for h in hits), target.unit), relevant)
+            m = compute_metrics(to_unit(conn, (h.account_id for h in hits), target.unit), relevant)
             shown = f"**{value}**" if params.get(param) == value else str(value)
             out.append(f"| {shown} | {m.alerted} | {_pct(m.precision)} | {_pct(m.recall)} |")
         out.append("")

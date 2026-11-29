@@ -7,14 +7,29 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path as FsPath
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
+from nexus.alerts.evidence import get_alert
+from nexus.alerts.graph import alert_graph
+from nexus.alerts.models import (
+    AlertDetail,
+    AlertGraph,
+    AlertNotFoundError,
+    AlertOut,
+    AlertStatus,
+    RuleOut,
+    StatsOut,
+)
+from nexus.alerts.queries import list_alerts
+from nexus.alerts.summary import get_stats, list_rules
 from nexus.api.logging import request_id_var
 from nexus.config import get_settings
 from nexus.db.engine import make_engine
@@ -36,6 +51,8 @@ from nexus.transfers.queries import (
 from nexus.transfers.service import post_transfer
 
 log = logging.getLogger("nexus.api")
+
+STATIC_DIR = FsPath(__file__).parent / "static"
 
 # ASCII imprimível sem espaço, 1 a 128 caracteres (tamanho da coluna idem_key).
 IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
@@ -102,6 +119,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     def _not_found(request: Request, exc: AccountNotFoundError) -> JSONResponse:
         return _error(404, str(exc))
 
+    @app.exception_handler(AlertNotFoundError)
+    def _alert_not_found(request: Request, exc: AlertNotFoundError) -> JSONResponse:
+        return _error(404, str(exc))
+
     @app.exception_handler(InvalidTransferError)
     def _invalid(request: Request, exc: InvalidTransferError) -> JSONResponse:
         return _error(422, exc.reason)
@@ -125,6 +146,12 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             return _error(503, "banco ocupado, tente novamente", {"Retry-After": "1"})
         log.error("erro de banco", exc_info=exc)
         return _error(500, "erro interno")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/health")
     def health(engine: EngineDep) -> dict[str, str]:
@@ -181,5 +208,46 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 limit=limit,
                 cursor=cursor,
             )
+
+    @app.get("/alerts")
+    def read_alerts(
+        engine: EngineDep,
+        rule: str | None = None,
+        status: AlertStatus | None = None,
+        window_from: datetime | None = None,
+        window_to: datetime | None = None,
+        limit: Limit = 50,
+        cursor: str | None = None,
+    ) -> Page[AlertOut]:
+        with engine.connect() as conn:
+            return list_alerts(
+                conn,
+                rule=rule,
+                status=status,
+                window_from=window_from,
+                window_to=window_to,
+                limit=limit,
+                cursor=cursor,
+            )
+
+    @app.get("/alerts/{alert_id}")
+    def read_alert(alert_id: Annotated[int, Path(ge=1)], engine: EngineDep) -> AlertDetail:
+        with engine.connect() as conn:
+            return get_alert(conn, alert_id)
+
+    @app.get("/alerts/{alert_id}/graph")
+    def read_alert_graph(alert_id: Annotated[int, Path(ge=1)], engine: EngineDep) -> AlertGraph:
+        with engine.connect() as conn:
+            return alert_graph(conn, alert_id)
+
+    @app.get("/stats")
+    def read_stats(engine: EngineDep) -> StatsOut:
+        with engine.connect() as conn:
+            return get_stats(conn)
+
+    @app.get("/rules")
+    def read_rules(engine: EngineDep) -> list[RuleOut]:
+        with engine.connect() as conn:
+            return list_rules(conn)
 
     return app
