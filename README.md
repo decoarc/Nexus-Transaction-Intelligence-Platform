@@ -2,270 +2,276 @@
 
 [![CI](https://github.com/decoarc/Nexus-Transaction-Intelligence-Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/decoarc/Nexus-Transaction-Intelligence-Platform/actions/workflows/ci.yml)
 
-Plataforma de inteligência transacional com Python e MySQL, com BigQuery Graph como camada analítica opcional. Veja a [spec](spec.md).
+**English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
-![Dashboard: alertas, evidências e grafo da vizinhança](docs/demo.gif)
+A transaction intelligence platform in Python and MySQL, with BigQuery Graph as an optional analytical layer. See the [spec](spec.md).
 
-O que o projeto demonstra:
+> The linked documents (spec, ADRs, benchmark reports) and the dashboard are in Portuguese.
 
-- **Núcleo transacional correto sob concorrência:** ledger de partidas dobradas, travas `FOR UPDATE` em ordem, retry de deadlock e idempotência atômica, provados por testes contra MySQL real (concorrência, Hypothesis).
-- **Detecção de risco em SQL:** window functions, CTE recursiva e self-joins, com precisão e recall medidos contra cenários plantados.
-- **Fila de jobs no próprio MySQL** com `SKIP LOCKED`, backoff, recuperação de órfãos e encerramento gracioso.
-- **Toda afirmação de desempenho com número:** benchmarks versionados de índices, paginação, carga em massa, concorrência e particionamento, com `EXPLAIN ANALYZE`.
-- **Decisões registradas em ADRs,** inclusive onde o número contrariou a intuição (manter FKs em vez de particionar).
+![Dashboard: alerts, evidence and the neighborhood graph](docs/demo.gif)
 
-## Arquitetura
+What the project demonstrates:
+
+- **A transactional core that stays correct under concurrency:** double-entry ledger, ordered `FOR UPDATE` locks, deadlock retry and atomic idempotency, proven by tests against a real MySQL (concurrency, Hypothesis).
+- **Risk detection in SQL:** window functions, a recursive CTE and self-joins, with precision and recall measured against planted scenarios.
+- **A job queue inside MySQL itself** with `SKIP LOCKED`, backoff, orphan recovery and graceful shutdown.
+- **Every performance claim comes with a number:** versioned benchmarks for indexes, pagination, bulk loading, concurrency and partitioning, with `EXPLAIN ANALYZE`.
+- **Decisions recorded in ADRs,** including where the number went against intuition (keeping foreign keys instead of partitioning).
+
+## Architecture
 
 ```
-Gerador de dados sintéticos (Python) ──► ground truth (cenários marcados)
+Synthetic data generator (Python) ──► ground truth (labeled scenarios)
                │
                ▼
-        MySQL 8.4 (fonte da verdade)
-   ledger · idempotência · alertas · jobs
+        MySQL 8.4 (source of truth)
+   ledger · idempotency · alerts · jobs
                │
      ┌─────────┼──────────────┐
      ▼         ▼              ▼
-  FastAPI   Job Worker     Regras de risco
+  FastAPI   Job Worker     Risk rules
   (API)     (SKIP LOCKED)  (SQL + Python)
                │
-               ▼  [opcional, fases 5–7]
-     Export Parquet ──► BigQuery ──► Property Graph + GQL
+               ▼  [optional, phases 5–7]
+     Parquet export ──► BigQuery ──► Property Graph + GQL
                │
                ▼
-     Dashboard mínimo (alertas + grafo da conta)
+     Minimal dashboard (alerts + account graph)
 ```
 
-O MySQL é a única fonte da verdade. O BigQuery é derivado e pode ser reconstruído ([ADR-001](docs/adr/001-mysql-fonte-da-verdade.md)), e `docker compose up` sobe o núcleo inteiro sem credenciais de nuvem.
+MySQL is the only source of truth. BigQuery is derived and can be rebuilt ([ADR-001](docs/adr/001-mysql-fonte-da-verdade.md)), and `docker compose up` brings up the whole core without cloud credentials.
 
-## Pré-requisitos
+## Prerequisites
 
-- Docker (Docker Desktop no Windows)
+- Docker (Docker Desktop on Windows)
 - [uv](https://docs.astral.sh/uv/)
 
-## Como rodar
+## Getting started
 
 ```bash
-cp .env.example .env          # ajuste NEXUS_PII_PEPPER
+cp .env.example .env          # set NEXUS_PII_PEPPER
 docker compose up -d          # MySQL 8.4
 uv sync
-uv run poe migrate            # aplica as migrations
-uv run poe seed               # gera e carrega o perfil "small"
-uv run poe check              # lint, formatação, tipos e testes
+uv run poe migrate            # apply the migrations
+uv run poe seed               # generate and load the "small" profile
+uv run poe check              # lint, formatting, types and tests
 ```
 
-Com `NEXUS_BQ_PROJECT` no `.env`, o `poe check` também roda os testes `-m bigquery` contra o BigQuery real, e eles são cobrados ([setup do GCP](docs/gcp-setup.md#6-variáveis-do-nexus)).
+With `NEXUS_BQ_PROJECT` in `.env`, `poe check` also runs the `-m bigquery` tests against the real BigQuery, and those are billed ([GCP setup](docs/gcp-setup.md#6-variáveis-do-nexus)).
 
-Para volumes maiores, carregue por `LOAD DATA LOCAL INFILE`, que é ~2x mais rápido que inserts em lotes ([benchmark](docs/results/bench-load.md)):
+For larger volumes, load with `LOAD DATA LOCAL INFILE`, which is ~2x faster than batched inserts ([benchmark](docs/results/bench-load.md)):
 
 ```bash
-uv run nexus seed --profile medium --strategy load-data --reset   # ~1M de transferências
+uv run nexus seed --profile medium --strategy load-data --reset   # ~1M transfers
 ```
 
-## Dados sintéticos
+## Synthetic data
 
-`nexus seed --profile {tiny,small,medium,large} --seed 42 [--reset]` gera clientes, contas, dispositivos e transferências de forma determinística (a mesma seed gera sempre os mesmos dados) e planta cenários suspeitos registrados em `ground_truth_cases`: anéis de transferência, smurfing, rajadas, dispositivo compartilhado e telefone compartilhado. Ao final, o comando confere os invariantes do ledger.
+`nexus seed --profile {tiny,small,medium,large} --seed 42 [--reset]` generates customers, accounts, devices and transfers deterministically (the same seed always produces the same data) and plants suspicious scenarios recorded in `ground_truth_cases`: transfer rings, smurfing, bursts, shared devices and shared phones. At the end, the command checks the ledger invariants.
 
-| Perfil | Clientes | Dias | Transferências | Carga |
-| ------ | -------- | ---- | -------------- | ----- |
-| small  | 2 000    | 30   | ~12,7 mil      | ~3 s (inserts em lotes) |
-| medium | 50 000   | 90   | ~1,06M         | 49 s por `LOAD DATA`, 99 s em lotes (só a carga, sem a geração) |
-| large  | 300 000  | 180  | ~10,4M         | 13 min por `LOAD DATA`, 20 min em lotes (só a carga) |
+| Profile | Customers | Days | Transfers | Load |
+| ------- | --------- | ---- | --------- | ---- |
+| small   | 2,000     | 30   | ~12.7k    | ~3 s (batched inserts) |
+| medium  | 50,000    | 90   | ~1.06M    | 49 s with `LOAD DATA`, 99 s batched (load only, without generation) |
+| large   | 300,000   | 180  | ~10.4M    | 13 min with `LOAD DATA`, 20 min batched (load only) |
 
-`--strategy load-data` gera o dataset em CSV e o carrega por `LOAD DATA LOCAL INFILE`, com o mesmo resultado do `executemany` (há teste comparando os dois).
+`--strategy load-data` writes the dataset to CSV and loads it with `LOAD DATA LOCAL INFILE`, with the same result as `executemany` (a test compares the two).
 
-## API de transferências
+## Transfer API
 
-Subir a API:
+Start the API:
 
 ```bash
-docker compose up -d --build   # MySQL + API em http://127.0.0.1:8000
-# ou, fora do Docker:
+docker compose up -d --build   # MySQL + API at http://127.0.0.1:8000
+# or, outside Docker:
 uv run poe api
 ```
 
-A documentação interativa fica em `http://127.0.0.1:8000/docs`. Contas e transferências são identificadas pelo UUID público, nunca pelo id interno.
+Interactive docs live at `http://127.0.0.1:8000/docs`. Accounts and transfers are identified by their public UUID, never by the internal id.
 
-| Método e rota | O que faz |
+| Method and route | What it does |
 | --- | --- |
-| `POST /transfers` | Transfere entre duas contas. Exige o header `Idempotency-Key` |
-| `GET /accounts/{id}` | Saldo e status da conta |
-| `GET /accounts/{id}/entries?limit&cursor` | Extrato (partidas da conta), mais recente primeiro |
-| `GET /transfers?account_id&status&created_from&created_to&limit&cursor` | Transferências por filtro |
-| `GET /health` | Verifica a conexão com o banco |
+| `POST /transfers` | Transfers between two accounts. Requires the `Idempotency-Key` header |
+| `GET /accounts/{id}` | Account balance and status |
+| `GET /accounts/{id}/entries?limit&cursor` | Statement (the account's entries), newest first |
+| `GET /transfers?account_id&status&created_from&created_to&limit&cursor` | Transfers by filter |
+| `GET /health` | Checks the database connection |
 
-As listas são paginadas por keyset: a resposta traz `next_cursor`, que vai no parâmetro `cursor` da próxima página (`limit` de 1 a 200, padrão 50).
+Lists use keyset pagination: the response carries `next_cursor`, which goes in the `cursor` parameter of the next page (`limit` from 1 to 200, default 50).
 
-Respostas do `POST /transfers`:
+`POST /transfers` responses:
 
-| Situação | Status | Grava |
+| Case | Status | Writes |
 | --- | --- | --- |
-| Transferência efetivada | `201` | transferência `posted`, 2 partidas e saldos |
-| Sem saldo, ou conta congelada/encerrada | `422` | transferência `rejected` com o motivo (`insufficient_funds`, `source_inactive`, `destination_inactive`) |
-| Conta inexistente | `404` | nada |
-| Valor inválido, origem = destino, conta `system` | `422` | nada |
-| `Idempotency-Key` ausente ou inválida | `400` | nada |
-| Mesma chave, mesmo pedido | resposta original + `Idempotent-Replayed: true` | nada |
-| Mesma chave, pedido diferente | `409` | nada |
-| Banco ocupado após 3 novas tentativas | `503` + `Retry-After` | nada |
+| Transfer posted | `201` | `posted` transfer, 2 entries and balances |
+| Insufficient funds, or frozen/closed account | `422` | `rejected` transfer with the reason (`insufficient_funds`, `source_inactive`, `destination_inactive`) |
+| Account not found | `404` | nothing |
+| Invalid amount, source = destination, `system` account | `422` | nothing |
+| Missing or invalid `Idempotency-Key` | `400` | nothing |
+| Same key, same request | original response + `Idempotent-Replayed: true` | nothing |
+| Same key, different request | `409` | nothing |
+| Database busy after 3 retries | `503` + `Retry-After` | nothing |
 
-Exemplo, depois do `uv run poe seed`:
+Example, after `uv run poe seed`:
 
 ```bash
-# dois UUIDs de contas com saldo
+# two UUIDs of accounts with a balance
 docker compose exec mysql mysql -unexus -pnexus nexus -N -e \
   "SELECT BIN_TO_UUID(public_id) FROM accounts WHERE kind='customer' ORDER BY balance_cents DESC LIMIT 2"
 
 curl -i -X POST http://127.0.0.1:8000/transfers \
   -H "Content-Type: application/json" -H "Idempotency-Key: demo-1" \
   -d '{"source_account_id":"<uuid-1>","destination_account_id":"<uuid-2>","amount_cents":1500}'
-# repetir o mesmo comando devolve a mesma transferência com "Idempotent-Replayed: true"
+# repeating the same command returns the same transfer with "Idempotent-Replayed: true"
 ```
 
-Como a consistência é garantida:
+How consistency is guaranteed:
 
-- Uma única transação em `READ COMMITTED` grava a chave de idempotência, trava as duas contas com `SELECT ... FOR UPDATE` em ordem crescente de id, decide o resultado e grava transferência, partidas e saldos ([ADR-003](docs/adr/003-ledger-partidas-dobradas.md)).
-- Deadlocks (1213) e lock wait timeouts (1205) repetem a transação inteira com backoff.
-- A idempotência é atômica com a transferência e segura para requisições simultâneas com a mesma chave ([ADR-004](docs/adr/004-idempotencia.md)).
-- O acesso ao banco é síncrono, porque o gargalo é a trava de linha e não a espera de I/O ([ADR-008](docs/adr/008-acesso-sincrono.md)).
-- Os testes provam isso contra MySQL real: 50 transferências simultâneas da mesma conta efetivam exatamente as que cabem no saldo, sequências aleatórias (Hypothesis) preservam os invariantes do ledger, e um deadlock real é absorvido pelo retry.
+- A single `READ COMMITTED` transaction writes the idempotency key, locks both accounts with `SELECT ... FOR UPDATE` in ascending id order, decides the outcome and writes the transfer, entries and balances ([ADR-003](docs/adr/003-ledger-partidas-dobradas.md)).
+- Deadlocks (1213) and lock wait timeouts (1205) retry the whole transaction with backoff.
+- Idempotency is atomic with the transfer and safe for concurrent requests with the same key ([ADR-004](docs/adr/004-idempotencia.md)).
+- Database access is synchronous, because the bottleneck is the row lock, not I/O wait ([ADR-008](docs/adr/008-acesso-sincrono.md)).
+- The tests prove it against a real MySQL: 50 concurrent transfers from the same account post exactly the ones the balance covers, random sequences (Hypothesis) preserve the ledger invariants, and a real deadlock is absorbed by the retry.
 
-Os logs saem em JSON, um por requisição, com `request_id` (o header `X-Request-ID` do cliente é aproveitado ou gerado).
+Logs are JSON, one per request, with a `request_id` (the client's `X-Request-ID` header is reused or generated).
 
-## Detecção de risco
+## Risk detection
 
-Cinco regras em SQL, orquestradas em Python, gravam alertas com evidências em `risk_alerts` e `alert_evidence`:
+Five SQL rules, orchestrated in Python, write alerts with evidence to `risk_alerts` and `alert_evidence`:
 
-| Regra | Técnica no MySQL | Persegue |
+| Rule | MySQL technique | Targets |
 | --- | --- | --- |
-| `high_frequency` | window function `COUNT(*) OVER (... RANGE INTERVAL 60 MINUTE PRECEDING)` | rajadas de envios |
-| `destination_concentration` | origens distintas por janela de 24 h (subconsulta correlacionada; o MySQL não tem `COUNT(DISTINCT) OVER`) | smurfing |
-| `circular_transfer` | CTE recursiva com caminho acumulado, ordem temporal e limite de profundidade | anéis de 3 a 6 contas em 72 h |
-| `shared_device` | self-join em `account_devices` + `ROW_NUMBER()` | dispositivo de 3+ clientes |
-| `shared_identifier` | self-join em `customer_identifiers` (hashes) + `ROW_NUMBER()` | telefone/e-mail/endereço de 3+ clientes |
+| `high_frequency` | window function `COUNT(*) OVER (... RANGE INTERVAL 60 MINUTE PRECEDING)` | bursts of transfers |
+| `destination_concentration` | distinct sources per 24 h window (correlated subquery; MySQL has no `COUNT(DISTINCT) OVER`) | smurfing |
+| `circular_transfer` | recursive CTE with accumulated path, time ordering and a depth limit | rings of 3 to 6 accounts within 72 h |
+| `shared_device` | self-join on `account_devices` + `ROW_NUMBER()` | a device used by 3+ customers |
+| `shared_identifier` | self-join on `customer_identifiers` (hashes) + `ROW_NUMBER()` | phone/e-mail/address shared by 3+ customers |
 
 ```bash
-uv run nexus detect                      # período inteiro dos dados; --from/--to/--rule para recortar
+uv run nexus detect                      # whole data period; --from/--to/--rule to narrow it
 uv run poe report                        # seed small → detect → docs/results/precision-recall.md
 ```
 
-Reexecutar não duplica alertas (chave única por regra, versão, conta e dia), e rodar o período em fatias dá o mesmo resultado que rodá-lo inteiro. Os parâmetros de cada regra ficam versionados em `risk_rules`.
+Re-running does not duplicate alerts (unique key per rule, version, account and day), and running the period in slices gives the same result as running it whole. Each rule's parameters are versioned in `risk_rules`.
 
-O [relatório de precisão e recall](docs/results/precision-recall.md) compara cada regra com os cenários plantados pelo gerador. As regras de compartilhamento ficam em torno de 32–38% de precisão com 100% de recall, porque famílias legítimas também dividem endereço e dispositivo. As regras de transferência chegam a 100%, mas o próprio relatório explica por que esse número diz mais sobre o ruído sintético (no máximo 2 envios por hora fora dos cenários) do que sobre o desempenho em produção.
+The [precision and recall report](docs/results/precision-recall.md) compares each rule with the scenarios the generator planted. The sharing rules sit around 32–38% precision with 100% recall, because legitimate families also share an address and a device. The transfer rules reach 100%, but the report itself explains why that number says more about the synthetic noise (at most 2 transfers per hour outside the scenarios) than about production performance.
 
-## Fila de jobs
+## Job queue
 
-A detecção também roda em segundo plano, por uma fila na própria tabela `analysis_jobs`, sem Redis nem Celery ([ADR-006](docs/adr/006-fila-em-mysql.md)). Vários workers pegam jobs com `SELECT ... FOR UPDATE SKIP LOCKED`: cada um pula as linhas que outro já travou, então nenhum job é processado por dois workers ao mesmo tempo e nenhum worker fica esperando.
+Detection also runs in the background, through a queue in the `analysis_jobs` table itself, with no Redis or Celery ([ADR-006](docs/adr/006-fila-em-mysql.md)). Several workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED`: each skips the rows another has already locked, so no job is processed by two workers at once and no worker waits.
 
 ```
  queued ──claim──► running ──ok──► succeeded
-   ▲                  ├── erro passageiro ──► queued de novo, com espera de 5 s, 10 s, 20 s ... até 300 s
-   │                  ├── 5ª falha ─────────► dead
-   │                  └── erro permanente ──► failed (tipo desconhecido, payload inválido)
-   └── worker morto: job running há mais de 10 min volta para a fila
+   ▲                  ├── transient error ──► queued again, waiting 5 s, 10 s, 20 s ... up to 300 s
+   │                  ├── 5th failure ──────► dead
+   │                  └── permanent error ──► failed (unknown type, invalid payload)
+   └── dead worker: a job running for more than 10 min goes back to the queue
 ```
 
 ```bash
-docker compose up -d --build --scale worker=3   # MySQL, API e 3 workers
-uv run nexus jobs enqueue detect                # um job por regra de transferência e dia,
-                                                # um por regra de compartilhamento no período
-uv run nexus jobs status                        # jobs por tipo e status, últimos erros
-uv run nexus jobs enqueue purge-idempotency     # apaga chaves de idempotência vencidas
-uv run nexus worker --until-empty               # um worker local que sai quando a fila esvazia
+docker compose up -d --build --scale worker=3   # MySQL, API and 3 workers
+uv run nexus jobs enqueue detect                # one job per transfer rule and day,
+                                                # one per sharing rule over the period
+uv run nexus jobs status                        # jobs by type and status, latest errors
+uv run nexus jobs enqueue purge-idempotency     # delete expired idempotency keys
+uv run nexus worker --until-empty               # a local worker that exits when the queue is empty
 ```
 
-- O job roda fora da transação que o pegou. Ao terminar, o worker só grava o resultado se o job ainda for dele; se foi recuperado como órfão nesse meio-tempo, o resultado é descartado.
-- `docker compose stop worker` manda SIGTERM: o worker termina o job em andamento e sai sem pegar outro.
-- A entrega é *pelo menos uma vez*, e os jobs são idempotentes: rodar a detecção pela fila, com 3 workers, dá exatamente os mesmos alertas que `nexus detect` sobre o período inteiro (há teste para isso).
-- Os logs do worker saem em JSON com `job_id`, `job_type`, `attempt` e `worker_id`.
+- The job runs outside the transaction that claimed it. When it finishes, the worker only writes the result if the job is still its own; if it was recovered as an orphan in the meantime, the result is discarded.
+- `docker compose stop worker` sends SIGTERM: the worker finishes the job in progress and exits without claiming another.
+- Delivery is *at least once*, and jobs are idempotent: running detection through the queue with 3 workers yields exactly the same alerts as `nexus detect` over the whole period (there is a test for it).
+- Worker logs are JSON with `job_id`, `job_type`, `attempt` and `worker_id`.
 
-## Camada analítica (BigQuery)
+## Analytical layer (BigQuery)
 
-Uma cópia incremental das 8 tabelas de negócio vai para o BigQuery, para análise sem carga no banco transacional ([ADR-007](docs/adr/007-sync-incremental-por-marca-dagua.md)). É opcional: sem `NEXUS_BQ_PROJECT`, o resto do sistema roda igual.
+An incremental copy of the 8 business tables goes to BigQuery, for analysis without loading the transactional database ([ADR-007](docs/adr/007-sync-incremental-por-marca-dagua.md)). It is optional: without `NEXUS_BQ_PROJECT`, the rest of the system runs the same.
 
-1. Cada tabela tem uma marca d'água no `sync_state` do MySQL: o último `id` (tabelas só de inserção) ou o último `(updated_at, id)` (tabelas mutáveis), sempre com uma margem de atraso (5 min) para não pular transações que ainda não fizeram commit.
-2. As linhas depois da marca saem em lotes de Parquet e sobem por load job (gratuito) para uma tabela de staging.
-3. Um `MERGE` idempotente leva a staging para a tabela final: insere o que falta e, nas mutáveis, só atualiza com `updated_at` mais novo. Repetir a rodada não duplica nada.
-4. A marca só avança depois do `MERGE`; uma falha no meio faz a próxima rodada repetir o lote.
+1. Each table has a watermark in MySQL's `sync_state`: the last `id` (insert-only tables) or the last `(updated_at, id)` (mutable tables), always with a lag margin (5 min) so as not to skip transactions that have not committed yet.
+2. Rows past the watermark are exported in Parquet batches and uploaded by load job (free) to a staging table.
+3. An idempotent `MERGE` moves staging into the final table: it inserts what is missing and, in mutable tables, only updates rows with a newer `updated_at`. Repeating a run duplicates nothing.
+4. The watermark only advances after the `MERGE`; a failure midway makes the next run repeat the batch.
 
 ```bash
-uv run nexus sync init                      # dataset e tabelas (particionadas e agrupadas)
-uv run nexus sync run --lag 0 --quiet-db    # carga inicial, com as escritas paradas
-uv run nexus sync run                       # rodadas incrementais, com o banco em uso
-uv run nexus sync status                    # marca d'água de cada tabela
-uv run nexus sync verify                    # contagem e checksums MySQL × BigQuery (banco parado)
-uv run nexus jobs enqueue sync              # ou pela fila: um job por tabela
-uv run nexus sync init --recreate           # depois de `nexus seed --reset`: recria o destino
+uv run nexus sync init                      # dataset and tables (partitioned and clustered)
+uv run nexus sync run --lag 0 --quiet-db    # initial load, with writes stopped
+uv run nexus sync run                       # incremental runs, with the database in use
+uv run nexus sync status                    # each table's watermark
+uv run nexus sync verify                    # counts and checksums MySQL × BigQuery (database idle)
+uv run nexus jobs enqueue sync              # or through the queue: one job per table
+uv run nexus sync init --recreate           # after `nexus seed --reset`: recreate the destination
 ```
 
-A carga inicial vai sem margem porque, com a margem padrão, a marca das tabelas só de inserção só avança quando um instantâneo amadurece, e a rodada seguinte copiaria tudo de novo. Depois de `nexus seed --reset`, os ids recomeçam em 1 e o `sync_state` é apagado: o `sync run` recusa um destino com linhas e sem marca, e `nexus sync init --recreate` recria as tabelas de destino antes da nova carga (com as escritas paradas).
+The initial load runs without a margin because, with the default margin, the watermark of insert-only tables only advances once a snapshot matures, and the next run would copy everything again. After `nexus seed --reset`, ids restart at 1 and `sync_state` is cleared: `sync run` refuses a destination that has rows but no watermark, and `nexus sync init --recreate` recreates the destination tables before the new load (with writes stopped).
 
-O [guia de setup](docs/gcp-setup.md) cria o projeto GCP, o alerta de orçamento e as credenciais. Toda consulta sai com `maximum_bytes_billed`. No perfil `medium`, a carga inicial levou 5 min, as 20 transferências seguintes 30 s, e a fase toda, testes incluídos, cobrou 1,5 GiB, 0,15% da camada gratuita ([resultados](docs/results/sync.md)).
+The [setup guide](docs/gcp-setup.md) creates the GCP project, the budget alert and the credentials. Every query carries `maximum_bytes_billed`. On the `medium` profile, the initial load took 5 min, the next 20 transfers 30 s, and the whole phase, tests included, billed 1.5 GiB, 0.15% of the free tier ([results](docs/results/sync.md)).
 
-## Grafo (BigQuery Graph e GQL)
+## Graph (BigQuery Graph and GQL)
 
-Sobre as tabelas sincronizadas, um Property Graph (`nexus_graph`) liga clientes, contas e dispositivos. As transferências entram de dois jeitos: uma aresta por transferência, para a pergunta temporal, e uma por par de contas, para as estruturais ([ADR-010](docs/adr/010-grafo-sobre-visoes.md)). As mesmas quatro perguntas existem em CTE recursiva (MySQL) e em GQL, lado a lado em `src/nexus/graph/queries/`:
+On top of the synced tables, a Property Graph (`nexus_graph`) links customers, accounts and devices. Transfers come in two ways: one edge per transfer, for the temporal question, and one per account pair, for the structural ones ([ADR-010](docs/adr/010-grafo-sobre-visoes.md)). The same four questions exist as a recursive CTE (MySQL) and in GQL, side by side in `src/nexus/graph/queries/`:
 
-| Pergunta | O que responde |
+| Question | What it answers |
 | --- | --- |
-| Q1 | Anéis temporais: dinheiro que sai e volta à conta em até 72 h, a regra `circular_transfer` |
-| Q2 | Anéis estruturais de k contas que passam por contas-semente |
-| Q3 | Vizinhança de uma conta em 1 a 3 saltos, com a menor distância |
-| Q4 | Contas ligadas por dispositivo ou identificador compartilhado |
+| Q1 | Temporal rings: money that leaves and returns to the account within 72 h, the `circular_transfer` rule |
+| Q2 | Structural rings of k accounts passing through seed accounts |
+| Q3 | An account's neighborhood at 1 to 3 hops, with the shortest distance |
+| Q4 | Accounts linked by a shared device or identifier |
 
 ```bash
-uv run nexus graph init                                   # visões e grafo (idempotente)
-uv run nexus graph query q3 --account 42 --depth 2        # nas duas bases, com conferência
+uv run nexus graph init                                   # views and graph (idempotent)
+uv run nexus graph query q3 --account 42 --depth 2        # on both engines, with a cross-check
 uv run nexus bench graph --profile medium --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
 ```
 
-O benchmark 5 deu os mesmos conjuntos nas duas bases em todas as 58 células em que as duas terminaram, e nenhuma base venceu sempre. Os tempos comparam o job do BigQuery com a parede do MySQL; a parede do BigQuery soma cerca de 1–1,5 s. Em Q1, o BigQuery vence 12 das 20 células pelo job (7 pela parede), nas janelas de 7 e 30 dias e nas profundidades rasas do período inteiro. Mas o MySQL vence a configuração da regra: ela busca anéis de 3 a 6 transferências, e na profundidade 6 do período inteiro o MySQL leva 10,6 s contra mais de 120 s. A CTE poda pela ordem no tempo, coisa que o GQL do BigQuery não expressa dentro do quantificador. O MySQL também vence Q4. O GQL vence as perguntas puramente estruturais (Q2 e Q3), com consultas de 8 a 11 linhas contra 33 a 36. Por isso a regra fica no MySQL, e o grafo serve à investigação ([resultados](docs/results/bench-graph.md)).
+Benchmark 5 returned the same sets on both engines in all 58 cells where both finished, and no engine won every time. Timings compare the BigQuery job time with MySQL wall time; BigQuery wall time adds about 1–1.5 s. On Q1, BigQuery wins 12 of 20 cells by job time (7 by wall time), in the 7- and 30-day windows and at shallow depths over the whole period. But MySQL wins the rule's configuration: it looks for rings of 3 to 6 transfers, and at depth 6 over the whole period MySQL takes 10.6 s against more than 120 s. The CTE prunes by time order, something BigQuery's GQL cannot express inside the quantifier. MySQL also wins Q4. GQL wins the purely structural questions (Q2 and Q3), with queries of 8 to 11 lines against 33 to 36. That is why the rule stays in MySQL, and the graph serves investigation ([results](docs/results/bench-graph.md)).
 
 ## Dashboard
 
-Uma tela única em `/` lista os alertas, mostra as evidências de cada um em texto e desenha o grafo da vizinhança (contas, clientes, dispositivos e identificadores), lido só do MySQL. Os dados são sintéticos, e cada alerta leva um selo que o compara com o gabarito do gerador: fraude plantada, falso positivo ou caso de outro cenário. A faixa de regras traz precisão e recall de cada uma.
+A single screen at `/` lists the alerts, shows each one's evidence as text and draws the neighborhood graph (accounts, customers, devices and identifiers), read from MySQL only. The data is synthetic, and each alert carries a badge comparing it with the generator's answer key: planted fraud, false positive or a case from another scenario. The rules strip shows each rule's precision and recall.
 
 ```bash
-uv run poe demo    # semeia o perfil small (seed 42) e roda a detecção
-uv run poe api     # sobe a API; o dashboard fica em http://localhost:8000
+uv run poe demo    # seed the small profile (seed 42) and run detection
+uv run poe api     # start the API; the dashboard is at http://localhost:8000
 ```
 
-Para regenerar o GIF acima, com a API no ar (as dependências ficam no grupo `demo`, fora do `dev`):
+To regenerate the GIF above, with the API running (the dependencies are in the `demo` group, outside `dev`):
 
 ```bash
 uv run --group demo playwright install chromium
-uv run --group demo python scripts/demo_gif.py    # grava docs/demo.gif
+uv run --group demo python scripts/demo_gif.py    # writes docs/demo.gif
 ```
 
 ## Benchmarks
 
-Os números abaixo vêm de dois perfis, os dois com MySQL 8.4 e buffer pool de 4 GiB: `medium` (1,06M de transferências) e `large` (10,4M). O [resumo](docs/results/benchmarks.md) traz a pergunta de cada benchmark e o comando para reproduzir, e cada relatório traz o ambiente, todas as repetições e os `EXPLAIN ANALYZE`.
+The numbers below come from two profiles, both on MySQL 8.4 with a 4 GiB buffer pool: `medium` (1.06M transfers) and `large` (10.4M). The [summary](docs/results/benchmarks.md) gives each benchmark's question and the command to reproduce it, and each report includes the environment, every repetition and the `EXPLAIN ANALYZE` output.
 
-| Benchmark | 1M de transferências | 10M de transferências |
+| Benchmark | 1M transfers | 10M transfers |
 | --- | --- | --- |
-| [Índices](docs/results/bench-index.md) | Extrato e transferências da conta: ~1 ms com índice, 135–270 ms sem (150–250x). | Com índice, continua ~1–2 ms. Sem índice, 0,7–2,7 s (800–1 650x). |
-| [Índices que não ajudam](docs/results/bench-index.md) | Em duas consultas das regras de risco, o índice não entra no plano (1,0–1,1x). | Mesmo resultado. A regra de dispositivo compartilhado vai de 0,4 s a 4,3 s, porque varre todas as contas. |
-| [Keyset × OFFSET](docs/results/bench-pagination.md) | Na profundidade 1.000.000: keyset 2,4 ms, OFFSET 121 ms (50x). | Na profundidade 5.000.000: keyset 1,2 ms, OFFSET 461 ms (399x). |
-| [Carga em massa](docs/results/bench-load.md) | `LOAD DATA` 49 s, `executemany` em lotes 99 s, inserts individuais ~6 h (extrapolado). | `LOAD DATA` 13 min, `executemany` 20 min, inserts individuais ~74 h (extrapolado). |
-| [Concorrência](docs/results/bench-concurrency.md) | Satura em ~229 transferências/s (16 threads) e ~147/s em contas quentes. Zero deadlocks. | ~215/s e ~149/s. Zero deadlocks, ledger sem violações. |
-| [Particionamento × FKs](docs/results/bench-partition.md) | A partição vence na soma de um mês (2,3x) e no descarte (28 ms contra 8 s). No caminho transacional, empata. | Soma de um mês 4,6x mais rápida, descarte em 31 ms contra 67 s. No caminho transacional, empata. As FKs ficam ([ADR-005](docs/adr/005-particionamento-x-foreign-keys.md)). |
-| [CTE recursiva × GQL](docs/results/bench-graph.md) | Mesmos conjuntos nas duas bases. MySQL vence o anel temporal na profundidade 6 (10,6 s contra mais de 120 s) e o componente (0,6 s contra 6 s). GQL vence o anel estrutural e a vizinhança (1,4–9,5 s contra 12,6–16,1 s, tempo de job do BigQuery). | — |
+| [Indexes](docs/results/bench-index.md) | Account statement and transfers: ~1 ms with an index, 135–270 ms without (150–250x). | With an index, still ~1–2 ms. Without, 0.7–2.7 s (800–1,650x). |
+| [Indexes that don't help](docs/results/bench-index.md) | In two risk-rule queries, the index is not used by the plan (1.0–1.1x). | Same result. The shared-device rule goes from 0.4 s to 4.3 s, because it scans every account. |
+| [Keyset × OFFSET](docs/results/bench-pagination.md) | At depth 1,000,000: keyset 2.4 ms, OFFSET 121 ms (50x). | At depth 5,000,000: keyset 1.2 ms, OFFSET 461 ms (399x). |
+| [Bulk loading](docs/results/bench-load.md) | `LOAD DATA` 49 s, batched `executemany` 99 s, single-row inserts ~6 h (extrapolated). | `LOAD DATA` 13 min, `executemany` 20 min, single-row inserts ~74 h (extrapolated). |
+| [Concurrency](docs/results/bench-concurrency.md) | Saturates at ~229 transfers/s (16 threads) and ~147/s on hot accounts. Zero deadlocks. | ~215/s and ~149/s. Zero deadlocks, no ledger violations. |
+| [Partitioning × FKs](docs/results/bench-partition.md) | Partitioning wins on a month's sum (2.3x) and on purging (28 ms vs 8 s). Ties on the transactional path. | Month's sum 4.6x faster, purge in 31 ms vs 67 s. Ties on the transactional path. The FKs stay ([ADR-005](docs/adr/005-particionamento-x-foreign-keys.md)). |
+| [Recursive CTE × GQL](docs/results/bench-graph.md) | Same sets on both engines. MySQL wins the temporal ring at depth 6 (10.6 s vs more than 120 s) and the component (0.6 s vs 6 s). GQL wins the structural ring and the neighborhood (1.4–9.5 s vs 12.6–16.1 s, BigQuery job time). | — |
 
 ```bash
 uv run nexus bench all --profile medium --reset --admin-url mysql+pymysql://root:root@127.0.0.1:3306/nexus
-uv run nexus bench index --profile medium        # um benchmark só
+uv run nexus bench index --profile medium        # a single benchmark
 ```
 
-## Decisões (ADRs)
+## Decisions (ADRs)
 
-| ADR | Decisão |
-| --- | --- |
-| [001](docs/adr/001-mysql-fonte-da-verdade.md) | MySQL como fonte da verdade; BigQuery derivado e opcional |
-| [002](docs/adr/002-dinheiro-em-centavos.md) | Dinheiro em centavos (`BIGINT`) |
-| [003](docs/adr/003-ledger-partidas-dobradas.md) | Ledger de partidas dobradas, saldo materializado, `READ COMMITTED` e travas em ordem |
-| [004](docs/adr/004-idempotencia.md) | Idempotência em tabela dedicada, com hash do request |
-| [005](docs/adr/005-particionamento-x-foreign-keys.md) | Manter as foreign keys em vez de particionar por data |
-| [006](docs/adr/006-fila-em-mysql.md) | Fila em MySQL com `SKIP LOCKED` em vez de Celery/Redis |
-| [007](docs/adr/007-sync-incremental-por-marca-dagua.md) | Sincronização incremental com o BigQuery por marca d'água com margem de atraso, staging e `MERGE` |
-| [008](docs/adr/008-acesso-sincrono.md) | SQLAlchemy síncrono |
-| [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 com pepper para os dados pessoais de vínculo |
-| [010](docs/adr/010-grafo-sobre-visoes.md) | Property Graph sobre visões das tabelas sincronizadas, com uma aresta por transferência e outra por par de contas |
+Each architectural choice has an ADR with context, rejected alternatives and consequences, including the ones left unmeasured. The right-hand column sums up the reason.
+
+| ADR | Decision | Why |
+| --- | --- | --- |
+| [001](docs/adr/001-mysql-fonte-da-verdade.md) | MySQL as the source of truth; BigQuery derived and optional | Two sources of truth would conflict, and requiring a GCP account would stop reviewers from running the project |
+| [002](docs/adr/002-dinheiro-em-centavos.md) | Money in cents (`BIGINT`) | `FLOAT` is not exact, and `DECIMAL` becomes `Decimal` in Python, easy to mix with `float` by mistake |
+| [003](docs/adr/003-ledger-partidas-dobradas.md) | Double-entry ledger, materialized balance, `READ COMMITTED` and ordered locks | The `FOR UPDATE` locks already serialize whoever touches the same account; `REPEATABLE READ` would only add gap locks. Locking by id order prevents deadlocks between A→B and B→A (zero deadlocks in the benchmark) |
+| [004](docs/adr/004-idempotencia.md) | Idempotency in a dedicated table, with a request hash | Written in the same transaction as the transfer: either both exist or neither does. Redis would not be atomic with the database |
+| [005](docs/adr/005-particionamento-x-foreign-keys.md) | Keep the foreign keys instead of partitioning by date | Partitioning only wins on monthly sums and purging, which the append-only ledger doesn't use, and ties on the transactional path. It would cost the FKs and the uniqueness of `public_id` |
+| [006](docs/adr/006-fila-em-mysql.md) | Queue in MySQL with `SKIP LOCKED` instead of Celery/Redis | No extra service, and enqueuing can be atomic with other writes |
+| [007](docs/adr/007-sync-incremental-por-marca-dagua.md) | Incremental sync to BigQuery by watermark with a lag margin, staging and `MERGE` | Ids commit out of order under concurrency; without the margin, the sync would skip rows. The `MERGE` makes repeating a run harmless |
+| [008](docs/adr/008-acesso-sincrono.md) | Synchronous SQLAlchemy | The bottleneck is the row lock in the database, not I/O wait, and async would not raise throughput |
+| [009](docs/adr/009-hash-de-dados-pessoais.md) | HMAC-SHA256 with a pepper for personal linking data | Without a secret, phones and e-mails can be reversed with a dictionary; a per-row salt would destroy the equality that linking needs |
+| [010](docs/adr/010-grafo-sobre-visoes.md) | Property Graph over views of the synced tables, with one edge per transfer and one per account pair | Views never fall behind the sync. The per-transfer edge keeps the time order the ring rule needs |
